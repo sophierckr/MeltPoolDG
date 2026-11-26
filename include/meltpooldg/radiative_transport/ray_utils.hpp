@@ -4,6 +4,7 @@
 #include <deal.II/base/function.h>
 #include <deal.II/base/parameter_handler.h>
 #include <deal.II/base/point.h>
+#include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/tensor.h>
 
 #include <deal.II/numerics/data_component_interpretation.h>
@@ -304,16 +305,35 @@ namespace MeltPoolDG::RadiativeTransport
     // Round-robin over the ranks: ray i is created on rank i % n_ranks
     for (std::size_t id = rank; id < n_rays; id += n_ranks)
       {
-        Point<dim>  origin = center;
-        std::size_t rest   = id;
+        Point<dim>  left_corner = center;
+        std::size_t rest        = id;
         for (unsigned int k = 0; k < dim - 1; ++k)
           {
-            const number offset = (rest % n_per_direction + number(0.5)) * delta - radius;
-            origin += offset * basis[k];
+            const number offset = (rest % n_per_direction) * delta - radius;
+            left_corner += offset * basis[k];
             rest /= n_per_direction;
           }
-
-        rays.push_back({origin, direction, intensity_profile.value(origin) * measure, id});
+        dealii::QGauss<dim - 1> gauss(3);
+        number                  intensity = 0;
+        Point<dim>              new_origin;
+        for (size_t i = 0; i < gauss.size(); i++)
+          {
+            Point<dim> point = left_corner;
+            for (unsigned int k = 0; k < dim - 1; ++k)
+              point += gauss.point(i)[k] * delta * basis[k];
+            number point_intensity = gauss.weight(i) * intensity_profile.value(point);
+            intensity += point_intensity;
+            new_origin += point_intensity * point;
+          }
+        if (intensity > 0)
+          new_origin /= intensity;
+        else
+          {
+            new_origin = left_corner;
+            for (unsigned int k = 0; k < dim - 1; ++k)
+              new_origin += 0.5 * delta * basis[k];
+          }
+        rays.push_back({new_origin, direction, intensity * measure, id});
       }
 
     return rays;

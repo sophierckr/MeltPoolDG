@@ -580,7 +580,7 @@ namespace MeltPoolDG::Heat
           .distribute_local_to_global(buffer, local_dof_indices, heat_rhs);
       },
       0.5, /*contour value*/
-      3 /*n_subdivisions*/);
+      1024 /*n_subdivisions*/);
 
     heat_rhs.compress(VectorOperation::add);
 

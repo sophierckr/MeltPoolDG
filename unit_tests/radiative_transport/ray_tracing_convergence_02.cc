@@ -20,6 +20,7 @@
 #include <deal.II/lac/affine_constraints.h>
 #include <deal.II/lac/la_parallel_vector.h>
 
+#include <deal.II/numerics/data_out.h>
 #include <deal.II/numerics/vector_tools.h>
 
 #include "meltpooldg/heat/laser_intensity_profiles.hpp"
@@ -66,6 +67,31 @@ namespace
     Tensor<1, dim> direction;
     direction[dim - 1] = -1.0;
     return direction;
+  }
+
+  template <int dim>
+  void
+  write_rhs(const DoFHandler<dim> &dof_handler,
+            const VectorType      &level_set,
+            VectorType            &rhs,
+            const Mapping<dim>    &mapping,
+            const MPI_Comm         mpi_comm,
+            const std::string     &basename,
+            VectorType            *difference = nullptr)
+  {
+    rhs.update_ghost_values(); // DataOut needs ghost values
+
+    DataOut<dim> data_out;
+    data_out.add_data_vector(dof_handler, level_set, "level_set");
+    data_out.add_data_vector(dof_handler, rhs, "heat_rhs");
+    if (difference != nullptr)
+      {
+        difference->update_ghost_values();
+        data_out.add_data_vector(dof_handler, *difference, "diff_rhs");
+      }
+
+    data_out.build_patches(mapping);
+    data_out.write_vtu_in_parallel(basename + ".vtu", mpi_comm);
   }
 
   // Traces the laser rays once with full absorption and assembles their energy into a rhs.
@@ -144,7 +170,7 @@ namespace
                            " does not match the energy " + std::to_string(absorbed_energy) +
                            " of the hits."));
 
-    return {rhs, absorbed_energy, n_rays};
+    return {.rhs = rhs, .absorbed_energy = absorbed_energy, .n_rays = n_rays};
   }
 
   template <int dim>
@@ -200,7 +226,46 @@ namespace
                                                                      center,
                                                                      direction);
 
-    const auto reference = compute_ray_rhs(dof_handler,
+    auto reference = compute_ray_rhs(dof_handler,
+                                     level_set,
+                                     constraints,
+                                     profile,
+                                     center,
+                                     direction,
+                                     a,
+                                     h,
+                                     reference_subdivisions,
+                                     reference_rays_per_cell,
+                                     mpi_comm);
+
+    pcout << dim << "D reference: " << reference_subdivisions << " MC subdivisions, "
+          << reference_rays_per_cell << " rays per cell, " << reference.n_rays << " rays"
+          << std::endl;
+    write_rhs(dof_handler,
+              level_set,
+              reference.rhs,
+              mapping,
+              mpi_comm,
+              "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) + "d_reference_rhs");
+
+    // deviation of the coarsest and the finest variant, for the sanity check below
+    double coarsest_rhs_deviation = 0.0;
+    double finest_rhs_deviation   = 0.0;
+
+
+
+    for (const unsigned int n_subdivisions : subdivisions)
+      {
+        const std::string prefix = "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
+                                   "d_mc" + Utilities::int_to_string(n_subdivisions);
+
+        // one time step per number of rays per cell, one series per number of subdivisions
+        std::vector<std::pair<double, std::string>> rhs_diff_series;
+        for (const unsigned int n_rays_per_cell : rays_per_cell)
+          {
+            const std::string basename =
+              prefix + "_rays" + Utilities::int_to_string(n_rays_per_cell);
+            auto variant = compute_ray_rhs(dof_handler,
                                            level_set,
                                            constraints,
                                            profile,
@@ -208,69 +273,61 @@ namespace
                                            direction,
                                            a,
                                            h,
-                                           reference_subdivisions,
-                                           reference_rays_per_cell,
+                                           n_subdivisions,
+                                           n_rays_per_cell,
                                            mpi_comm);
 
-    pcout << dim << "D reference: " << reference_subdivisions << " MC subdivisions, "
-          << reference_rays_per_cell << " rays per cell, " << reference.n_rays << " rays"
-          << std::endl;
+            // Deviations relative to the absorbed energy of the reference.
+            const double energy_deviation =
+              std::abs(variant.absorbed_energy - reference.absorbed_energy) /
+              reference.absorbed_energy;
 
-    // deviation of the coarsest and the finest variant, for the sanity check below
-    double coarsest_rhs_deviation = 0.0;
-    double finest_rhs_deviation   = 0.0;
+            VectorType difference(variant.rhs);
+            difference.zero_out_ghost_values();
+            difference.add(-1.0, reference.rhs);
+            const double rhs_deviation = difference.l1_norm() / reference.absorbed_energy;
 
-    for (const unsigned int n_subdivisions : subdivisions)
-      for (const unsigned int n_rays_per_cell : rays_per_cell)
-        {
-          const auto variant = compute_ray_rhs(dof_handler,
-                                               level_set,
-                                               constraints,
-                                               profile,
-                                               center,
-                                               direction,
-                                               a,
-                                               h,
-                                               n_subdivisions,
-                                               n_rays_per_cell,
-                                               mpi_comm);
+            if (n_subdivisions == subdivisions.front() && n_rays_per_cell == rays_per_cell.front())
+              coarsest_rhs_deviation = rhs_deviation;
+            if (n_subdivisions == subdivisions.back() && n_rays_per_cell == rays_per_cell.back())
+              finest_rhs_deviation = rhs_deviation;
 
-          // Deviations relative to the absorbed energy of the reference.
-          const double energy_deviation =
-            std::abs(variant.absorbed_energy - reference.absorbed_energy) /
-            reference.absorbed_energy;
+            pcout << dim << "D, " << n_subdivisions << " MC subdivisions, " << n_rays_per_cell
+                  << " rays per cell: energy deviation " << std::scientific << std::setprecision(1)
+                  << energy_deviation << ", rhs deviation " << rhs_deviation << std::defaultfloat
+                  << std::endl;
 
-          VectorType difference(variant.rhs);
-          difference.zero_out_ghost_values();
-          difference.add(-1.0, reference.rhs);
-          const double rhs_deviation = difference.l1_norm() / reference.absorbed_energy;
-
-          if (n_subdivisions == subdivisions.front() && n_rays_per_cell == rays_per_cell.front())
-            coarsest_rhs_deviation = rhs_deviation;
-          if (n_subdivisions == subdivisions.back() && n_rays_per_cell == rays_per_cell.back())
-            finest_rhs_deviation = rhs_deviation;
-
-          pcout << dim << "D, " << n_subdivisions << " MC subdivisions, " << n_rays_per_cell
-                << " rays per cell: energy deviation " << std::scientific << std::setprecision(1)
-                << energy_deviation << ", rhs deviation " << rhs_deviation << std::defaultfloat
-                << std::endl;
-
-          if (rank == 0)
-            {
-              std::ofstream file(study_filename, std::ios::app);
-              file << std::scientific << std::setprecision(8) << dim << "," << n_subdivisions << ","
-                   << h << "," << n_rays_per_cell << "," << variant.n_rays << ","
-                   << variant.absorbed_energy << "," << energy_deviation << "," << rhs_deviation
-                   << "\n";
-            }
-        }
-
+            if (rank == 0)
+              {
+                std::ofstream file(study_filename, std::ios::app);
+                file << std::scientific << std::setprecision(8) << dim << "," << n_subdivisions
+                     << "," << h << "," << n_rays_per_cell << "," << variant.n_rays << ","
+                     << variant.absorbed_energy << "," << energy_deviation << "," << rhs_deviation
+                     << "\n";
+              }
+            rhs_diff_series.emplace_back(n_rays_per_cell, basename + "_rhs.vtu");
+            write_rhs(dof_handler,
+                      level_set,
+                      variant.rhs,
+                      mapping,
+                      mpi_comm,
+                      basename + "_rhs",
+                      &difference);
+            if (rank == 0)
+              {
+                std::ofstream pvd(prefix + "_rhs.pvd");
+                DataOutBase::write_pvd_record(pvd, rhs_diff_series);
+              }
+          }
+      }
     // The deviations are not strictly monotone (the ray positions of different spacings are not
-    // nested), so only check that refining both parameters brings the rhs closer to the reference.
+    // nested), so only check that refining both parameters brings the rhs closer to the
+    // reference.
     AssertThrow(finest_rhs_deviation < coarsest_rhs_deviation,
                 ExcMessage("The finest variant is not closer to the reference than the coarsest."));
 
-    // TODO: tolerances, e.g. on the energy deviation, once the study shows the convergence rates
+    // TODO: tolerances, e.g. on the energy deviation, once the study shows the convergence
+    // rates
   }
 } // namespace
 
@@ -290,10 +347,10 @@ main(int argc, char *argv[])
 
   // Each doubling of the subdivisions halves the edge length of the marching-cubes sub-cells.
   // The reference is several levels finer than every variant in both parameters.
-  run_study<2>(1024,
-               2048,
-               {1, 2, 4, 8, 16, 32, 64, 128, 256, 512},
-               {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024});
+  std::vector<unsigned int> rays_per_cell;
+  for (unsigned int n = 1; n <= 8192 / 4; n *= 2)
+    rays_per_cell.push_back(n);
+  run_study<2>(8192 / 2, 8192 / 2, rays_per_cell, rays_per_cell);
   // run_study<3>(8, 16, {1, 2, 4}, {1, 2, 4});
 
   if (initialize_kokkos)

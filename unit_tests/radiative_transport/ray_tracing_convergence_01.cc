@@ -61,7 +61,7 @@ const std::string study_filename = "ray_tracing_convergence_01.csv";
 
 namespace
 {
-  constexpr unsigned int n_mesh_refinements = 4;
+  constexpr unsigned int n_mesh_refinements = 5;
 
   void
   check_close(const double       actual,
@@ -105,25 +105,36 @@ namespace
 
   template <int dim>
   void
-  write_rhs(const DoFHandler<dim>                                            &dof_handler,
-            const VectorType                                                 &level_set,
-            VectorType                                                       &rhs,
-            const std::vector<RadiativeTransport::Intersection<dim, double>> &intersections,
-            const Mapping<dim>                                               &mapping,
-            const MPI_Comm                                                    mpi_comm,
-            const std::string                                                &basename)
+  write_rhs(
+    const DoFHandler<dim>                                            &dof_handler,
+    const VectorType                                                 &level_set,
+    VectorType                                                       &rhs,
+    const Mapping<dim>                                               &mapping,
+    const MPI_Comm                                                    mpi_comm,
+    const std::string                                                &basename,
+    VectorType                                                       *difference    = nullptr,
+    const std::vector<RadiativeTransport::Intersection<dim, double>> *intersections = nullptr)
   {
-    // Energy per cell (debug output: are these the expected cells?)
-    Vector<float> cell_energy(dof_handler.get_triangulation().n_active_cells());
-    for (const auto &hit : intersections)
-      cell_energy[hit.cell_index] += hit.absorbed_ray.energy;
-
     rhs.update_ghost_values(); // DataOut needs ghost values
 
     DataOut<dim> data_out;
     data_out.add_data_vector(dof_handler, level_set, "level_set");
     data_out.add_data_vector(dof_handler, rhs, "heat_rhs");
-    data_out.add_data_vector(cell_energy, "cell_energy", DataOut<dim>::type_cell_data);
+    if (difference != nullptr)
+      {
+        difference->update_ghost_values();
+        data_out.add_data_vector(dof_handler, *difference, "diff_rhs");
+      }
+
+    // Energy per cell (debug output: are these the expected cells?)
+    if (intersections != nullptr)
+      {
+        Vector<float> cell_energy(dof_handler.get_triangulation().n_active_cells());
+        for (const auto &hit : *intersections)
+          cell_energy[hit.cell_index] += hit.absorbed_ray.energy;
+        data_out.add_data_vector(cell_energy, "cell_energy", DataOut<dim>::type_cell_data);
+      }
+
     data_out.build_patches(mapping);
     data_out.write_vtu_in_parallel(basename + ".vtu", mpi_comm);
   }
@@ -161,9 +172,12 @@ namespace
     VectorTools::interpolate(mapping, dof_handler, level_set_function, level_set);
     level_set.update_ghost_values();
 
-    // write_background(dof_handler, level_set, mapping, mpi_comm,
-    //                  "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
-    //                    "d_background");
+    /*write_background(dof_handler,
+                     level_set,
+                     mapping,
+                     mpi_comm,
+                     "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
+                       "d_background");*/
 
     AffineConstraints<double> constraints;
     constraints.reinit(dof_handler.locally_owned_dofs(),
@@ -195,7 +209,7 @@ namespace
     Heat::LaserData<double> laser_data; // absorptivity one, beam in negative dim-1 direction
     laser_data.post(dim);
 
-    ScratchData<dim, dim, double> scratch_data(mpi_comm, 0, false /*do_matrix_free*/);
+    ScratchData<dim, dim, double> scratch_data(mpi_comm, 0, false);
     scratch_data.set_mapping(mapping);
     const unsigned int dof_idx =
       scratch_data.attach_dof_handler_and_constraint(dof_handler, constraints);
@@ -206,6 +220,7 @@ namespace
     VectorType rhs_projection;
     projection.compute_interfacial_heat_source_sharp(
       rhs_projection, scratch_data, dof_idx, indicator, dof_idx);
+    write_rhs(dof_handler, level_set, rhs_projection, mapping, mpi_comm, "projected_rhs");
 
     const double projection_energy = rhs_projection.l1_norm();
 
@@ -213,6 +228,7 @@ namespace
       {
         typename RadiativeTransport::RayData<double> parameters;
         parameters.marching_cube_subdivisions = n_subdivisions;
+        parameters.optics.energy_threshold    = 1e-12;
 
         parameters.optics.refractive_index_incident = 1.0;
         parameters.optics.refractive_index_material = 1.0;
@@ -231,6 +247,18 @@ namespace
           RadiativeTransport::fresnel_reflectivity(parameters.optics.refractive_index_incident,
                                                    parameters.optics.refractive_index_material,
                                                    1.0);
+        const std::string prefix = "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
+                                   "d_mc" + Utilities::int_to_string(n_subdivisions);
+        std::vector<std::pair<double, std::string>> rhs_diff_series;
+
+        // one postprocessor per number of subdivisions, so the intersections form one time series
+        OutputData<double> output_data;
+        output_data.point.enable   = true;
+        output_data.point.filename = prefix + "_intersections";
+        const TimeIntegration::TimeSteppingData<double> time_data;
+        Postprocessor<dim, double>                      postprocessor(
+          mpi_comm, output_data, time_data, mapping, triangulation, pcout);
+        unsigned int step = 0;
 
         for (const unsigned int n_rays_per_cell : rays_per_cell)
           {
@@ -278,14 +306,6 @@ namespace
                                    std::to_string(n_intersections) + " intersections for " +
                                    std::to_string(n_rays) + " rays."));
 
-            OutputData<double> output_data;
-            output_data.point.enable   = true;
-            output_data.point.filename = basename + "_intersections";
-            const TimeIntegration::TimeSteppingData<double> time_data;
-            Postprocessor<dim, double>                      postprocessor(
-              mpi_comm, output_data, time_data, mapping, triangulation, pcout);
-            postprocessor.process_points(0, 0.0, intersections);
-
             double local_absorbed_energy = 0.0;
             for (const auto &intersection : intersections)
               local_absorbed_energy += intersection.absorbed_ray.energy;
@@ -307,12 +327,11 @@ namespace
                                    " does not match the energy " + std::to_string(absorbed_energy) +
                                    " of the hits."));
 
-            // Deviations relative to the absorbed ray energy. The rays are point sources, so the
-            // nodal deviation decreases with the number of rays per cell.
+            // difference in the total energy
             const double energy_deviation =
               std::abs(projection_energy - absorbed_energy) / absorbed_energy;
 
-            // copy, the reference is reused for the next variant
+            // the difference in the specific entries of the rhs
             VectorType difference(rhs_projection);
             difference.zero_out_ghost_values();
             difference.add(-1.0, rhs);
@@ -322,7 +341,9 @@ namespace
                   << " rays per cell: energy deviation " << std::scientific << std::setprecision(1)
                   << energy_deviation << ", rhs deviation " << rhs_deviation << std::defaultfloat
                   << std::endl;
-
+            pcout << std::scientific << std::setprecision(8) << "analytic - rays "
+                  << energy_analytic - energy_in << ", analytic - projection "
+                  << energy_analytic - projection_energy << std::endl;
             if (rank == 0)
               {
                 std::ofstream file(study_filename, std::ios::app);
@@ -337,9 +358,16 @@ namespace
                         0.0,
                         0.5 / n_rays_per_cell,
                         "L1 difference between the ray rhs and the interface projection");*/
+            rhs_diff_series.emplace_back(n_rays_per_cell, basename + "_rhs.vtu");
+            write_rhs(
+              dof_handler, level_set, rhs, mapping, mpi_comm, basename + "_rhs", &difference);
 
-            // write_rhs(dof_handler, level_set, rhs, intersections, mapping, mpi_comm,
-            //            basename + "_rhs");
+            postprocessor.process_points(step++, n_rays_per_cell, intersections);
+          }
+        if (rank == 0)
+          {
+            std::ofstream pvd(prefix + "_rhs.pvd");
+            DataOutBase::write_pvd_record(pvd, rhs_diff_series);
           }
       }
   }
@@ -360,7 +388,11 @@ main(int argc, char *argv[])
                                      "absorbed_energy,energy_deviation,rhs_deviation\n";
 
   // the projection uses Marching Cubes with three subdivisions
-  run_study<2>({3}, {64});
+  std::vector<unsigned int> rays_per_cell;
+  for (unsigned int n = 4 * 4; n <= 128 * 4; n *= 2)
+    rays_per_cell.push_back(n);
+
+  run_study<2>({64}, rays_per_cell);
   // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
   //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});
 
