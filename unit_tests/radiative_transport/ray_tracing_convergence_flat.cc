@@ -73,12 +73,30 @@ namespace
     direction[dim - 1] = -1.0;
     return direction;
   }
+  template <int dim>
+  void
+  write_background(const DoFHandler<dim> &dof_handler,
+                   const VectorType      &level_set,
+                   const Mapping<dim>    &mapping,
+                   const MPI_Comm         mpi_comm,
+                   const std::string     &basename)
+  {
+    DataOut<dim> data_out;
+
+    data_out.add_data_vector(dof_handler, level_set, "level_set");
+
+    data_out.build_patches(mapping);
+
+    data_out.write_vtu_in_parallel(basename + ".vtu", mpi_comm);
+  }
 
   template <int dim>
   double
   surface_value(const dealii::Point<dim> &point)
   {
-    return std::clamp((-point[dim - 1] - 0.4) * (0.7 + 0.3 * point[0]), -0.5, 0.5);
+    return std::clamp(-(point[dim - 1] - 100 + point[0] * 100) / std::sqrt(1.0 + 100.0 * 100.0),
+                      -0.5,
+                      0.5);
   }
 
   template <int dim>
@@ -151,12 +169,12 @@ namespace
                              level_set);
     level_set.update_ghost_values();
 
-    /*write_background(dof_handler,
+    write_background(dof_handler,
                      level_set,
                      mapping,
                      mpi_comm,
                      "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
-                       "d_background");*/
+                       "d_background");
 
     AffineConstraints<double> constraints;
     constraints.reinit(dof_handler.locally_owned_dofs(),
@@ -166,7 +184,7 @@ namespace
     const double beam_power = 87.5;
     // const double beam_radius = 0.5;
 
-    Point<dim> center(0.0, 0.0);
+    Point<dim> center(0.5, 1000);
 
     const auto direction = downward_direction<dim>();
 
@@ -352,7 +370,8 @@ namespace
   template <int dim>
   void
   run_with_gauss_laser(const std::vector<unsigned int> &subdivisions,
-                       const std::vector<unsigned int> &rays_per_cell)
+                       const std::vector<unsigned int> &rays_per_cell,
+                       const unsigned int               n_mesh_refinements = 4)
   {
     const MPI_Comm mpi_comm = MPI_COMM_WORLD;
     const double   a        = 1; // fits with the measurements of the fixed meltpool
@@ -363,8 +382,8 @@ namespace
     dealii::ConditionalOStream pcout(std::cout, rank == 0);
 
     parallel::distributed::Triangulation<dim> triangulation(mpi_comm);
-    GridGenerator::hyper_cube(triangulation, -a, a);
-    triangulation.refine_global(n_mesh_refinements);
+    GridGenerator::subdivided_hyper_rectangle(triangulation, {5, 100}, {0, 0}, {1, 100});
+    triangulation.refine_global(4);
 
     MappingQGeneric<dim> mapping(1);
     FE_Q<dim>            fe(1);
@@ -383,12 +402,12 @@ namespace
                              level_set);
     level_set.update_ghost_values();
 
-    /*write_background(dof_handler,
+    write_background(dof_handler,
                      level_set,
                      mapping,
                      mpi_comm,
                      "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
-                       "d_background");*/
+                       "d_background");
 
     AffineConstraints<double> constraints;
     constraints.reinit(dof_handler.locally_owned_dofs(),
@@ -398,7 +417,7 @@ namespace
     const double beam_power  = 100;
     const double beam_radius = 0.5;
 
-    Point<dim> center(0.0, 0.0);
+    Point<dim> center(0.5, 100);
 
     const auto direction = downward_direction<dim>();
 
@@ -435,13 +454,14 @@ namespace
       rhs_projection, scratch_data, dof_idx, indicator, dof_idx);
     write_rhs(dof_handler, level_set, rhs_projection, mapping, mpi_comm, "projected_rhs");
 
-    const double projection_energy = rhs_projection.l1_norm();
+    const double projection_energy =
+      rhs_projection.mean_value() * static_cast<double>(rhs_projection.size());
 
     for (const unsigned int n_subdivisions : subdivisions)
       {
         typename RadiativeTransport::RayData<double> parameters;
         parameters.marching_cube_subdivisions       = n_subdivisions;
-        parameters.optics.energy_threshold          = 1e-12;
+        parameters.optics.energy_threshold          = 1e-7;
         parameters.optics.refractive_index_incident = 1.0;
         parameters.optics.refractive_index_material = 1.0;
         parameters.optics.max_reflections           = 1;
@@ -483,7 +503,7 @@ namespace
               RadiativeTransport::make_laser_rays<dim, double>(center,
                                                                direction,
                                                                *profile,
-                                                               a,
+                                                               a / 2,
                                                                h / n_rays_per_cell,
                                                                rank,
                                                                Utilities::MPI::n_mpi_processes(
@@ -534,7 +554,8 @@ namespace
             RadiativeTransport::assemble_ray_energy_rhs(
               intersections, dof_handler, constraints, rhs, true);
 
-            AssertThrow(std::abs(rhs.l1_norm() - absorbed_energy) < 1e-12 * absorbed_energy,
+            AssertThrow(std::abs(rhs.mean_value() * static_cast<double>(rhs.size()) -
+                                 absorbed_energy) < 1e-12 * absorbed_energy,
                         ExcMessage("Sum of rhs " + std::to_string(rhs.l1_norm()) +
                                    " does not match the energy " + std::to_string(absorbed_energy) +
                                    " of the hits."));
@@ -550,12 +571,13 @@ namespace
             const double rhs_deviation = difference.l1_norm() / absorbed_energy;
 
             pcout << dim << "D, " << n_subdivisions << " MC subdivisions, " << n_rays_per_cell
-                  << " rays per cell: energy deviation " << std::scientific << std::setprecision(1)
+                  << " rays per cell, energy deviation " << std::scientific << std::setprecision(1)
                   << energy_deviation << ", rhs deviation " << rhs_deviation << std::defaultfloat
                   << std::endl;
             pcout << std::scientific << std::setprecision(8) << "analytic - rays "
-                  << energy_analytic - energy_in << ", analytic - projection "
-                  << energy_analytic - projection_energy << std::endl;
+                  << (energy_analytic - absorbed_energy) / energy_analytic
+                  << ", analytic - projection "
+                  << (energy_analytic - projection_energy) / energy_analytic << std::endl;
             if (rank == 0)
               {
                 std::ofstream file(study_filename, std::ios::app);
@@ -594,8 +616,9 @@ main(int argc, char *argv[])
 
   if (initialize_kokkos)
     Kokkos::initialize(argc, argv);
-
-  if (Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+  const unsigned int         rank = Utilities::MPI::this_mpi_process(MPI_COMM_WORLD);
+  dealii::ConditionalOStream pcout(std::cout, rank == 0);
+  if (rank == 0)
     std::ofstream(study_filename) << "dim,mc_subdivisions,cell_size,rays_per_cell,n_rays,"
                                      "absorbed_energy,energy_deviation,rhs_deviation\n";
 
@@ -604,7 +627,11 @@ main(int argc, char *argv[])
   for (unsigned int n = 1; n <= 2048 * 4 * 2; n *= 2)
     rays_per_cell.push_back(n);
 
-  run_with_gauss_laser<2>({1024}, rays_per_cell);
+  for (unsigned int i = 6; i <= 6; i++)
+    {
+      pcout << "Mesh refinements: " << i << std::endl;
+      run_with_gauss_laser<2>({5}, {200}, i);
+    }
   // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
   //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});
 

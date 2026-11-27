@@ -39,6 +39,7 @@
 
 #include <Kokkos_Core.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -76,6 +77,14 @@ namespace
             << " (tolerance " << tolerance << ")";
 
     AssertThrow(std::abs(actual - expected) < tolerance, ExcMessage(message.str()));
+  }
+
+  double
+  elapsed_ms(const std::chrono::steady_clock::time_point start, const MPI_Comm mpi_comm)
+  {
+    const std::chrono::duration<double, std::milli> elapsed =
+      std::chrono::steady_clock::now() - start;
+    return Utilities::MPI::max(elapsed.count(), mpi_comm);
   }
 
   template <int dim>
@@ -143,7 +152,8 @@ namespace
   template <int dim>
   void
   run_study(const std::vector<unsigned int> &subdivisions,
-            const std::vector<unsigned int> &rays_per_cell)
+            const std::vector<unsigned int> &rays_per_cell,
+            const unsigned int               n_mesh_refinements)
   {
     const MPI_Comm mpi_comm = MPI_COMM_WORLD;
     const double   a        = 100e-6; // fits with the measurements of the fixed meltpool
@@ -223,7 +233,8 @@ namespace
       rhs_projection, scratch_data, dof_idx, indicator, dof_idx);
     write_rhs(dof_handler, level_set, rhs_projection, mapping, mpi_comm, "projected_rhs");
 
-    const double projection_energy = rhs_projection.l1_norm();
+    const double projection_energy =
+      rhs_projection.mean_value() * static_cast<double>(rhs_projection.size());
 
     for (const unsigned int n_subdivisions : subdivisions)
       {
@@ -236,7 +247,12 @@ namespace
         parameters.optics.max_reflections           = 1;
 
         RadiativeTransport::RayMarching<dim, double> ray_marcher(parameters, mpi_comm);
+
+        const auto reinit_start = std::chrono::steady_clock::now();
         ray_marcher.reinit(dof_handler, level_set);
+        const double reinit_ms = elapsed_ms(reinit_start, mpi_comm);
+        pcout << "Reinit: " << std::fixed << std::setprecision(4) << reinit_ms << " ms"
+              << std::defaultfloat << std::endl;
 
         // RayTracing does not report lost energy (reflected remainder) yet, so total == energy_in
         // cannot be checked. Every ray interacts once and the reflectivity is smallest at normal
@@ -292,7 +308,11 @@ namespace
                         5e-3 * energy_analytic,
                         "Wrong energy of the generated rays");
 
-            const auto intersections = ray_marcher.trace(local_rays);
+            const auto   trace_start   = std::chrono::steady_clock::now();
+            const auto   intersections = ray_marcher.trace(local_rays);
+            const double trace_ms      = elapsed_ms(trace_start, mpi_comm);
+            pcout << "Trace (" << n_rays << " rays): " << std::fixed << std::setprecision(4)
+                  << trace_ms << " ms" << std::defaultfloat << std::endl;
 
             check_intersections_in_cells(triangulation, intersections);
 
@@ -321,14 +341,15 @@ namespace
             RadiativeTransport::assemble_ray_energy_rhs(
               intersections, dof_handler, constraints, rhs, true);
 
-            AssertThrow(std::abs(rhs.l1_norm() - absorbed_energy) < 1e-12 * absorbed_energy,
+            auto ray_rhs_energy = rhs.mean_value() * static_cast<double>(rhs.size());
+            AssertThrow(std::abs(ray_rhs_energy - absorbed_energy) < 1e-14 * absorbed_energy,
                         ExcMessage("Sum of rhs " + std::to_string(rhs.l1_norm()) +
                                    " does not match the energy " + std::to_string(absorbed_energy) +
                                    " of the hits."));
 
             // difference in the total energy
             const double energy_deviation =
-              std::abs(projection_energy - absorbed_energy) / absorbed_energy;
+              std::abs(projection_energy - ray_rhs_energy) / absorbed_energy;
 
             // the difference in the specific entries of the rhs
             VectorType difference(rhs_projection);
@@ -341,7 +362,7 @@ namespace
                   << energy_deviation << ", rhs deviation " << rhs_deviation << std::defaultfloat
                   << std::endl;
             pcout << std::scientific << std::setprecision(8) << "analytic - rays "
-                  << energy_analytic - energy_in << ", analytic - projection "
+                  << energy_analytic - ray_rhs_energy << ", analytic - projection "
                   << energy_analytic - projection_energy << std::endl;
             if (rank == 0)
               {
@@ -381,8 +402,9 @@ main(int argc, char *argv[])
 
   if (initialize_kokkos)
     Kokkos::initialize(argc, argv);
-
-  if (Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+  const unsigned int         rank = Utilities::MPI::this_mpi_process(MPI_COMM_WORLD);
+  dealii::ConditionalOStream pcout(std::cout, rank == 0);
+  if (rank == 0)
     std::ofstream(study_filename) << "dim,mc_subdivisions,cell_size,rays_per_cell,n_rays,"
                                      "absorbed_energy,energy_deviation,rhs_deviation\n";
 
@@ -391,7 +413,11 @@ main(int argc, char *argv[])
   for (unsigned int n = 4 * 4; n <= 128 * 4; n *= 2)
     rays_per_cell.push_back(n);
 
-  run_study<2>({64}, {512});
+  for (unsigned int i = 3; i <= 6; i++)
+    {
+      pcout << "Mesh refinements: " << i << std::endl;
+      run_study<2>({32}, {1}, i);
+    }
   // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
   //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});
 

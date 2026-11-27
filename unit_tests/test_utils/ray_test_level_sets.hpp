@@ -108,10 +108,11 @@ namespace MeltPoolDG::TestUtils
     }
 
   private:
-    static constexpr number y_level       = 11e-6; // top level of the interface
-    static constexpr number centre_radius = 49e-6; // pool radius, centre at the origin
-    static constexpr number bead_radius   = 9e-6;
+    static constexpr number y_level       = 10e-6; // top level of the interface
+    static constexpr number centre_radius = 50e-6; // pool radius, centre at the origin
+    static constexpr number bead_radius   = 10e-6; // must equal y_level (bead top = level)
     static constexpr number bead_centre_x = centre_radius + bead_radius;
+
 
     number
     signed_distance(const dealii::Point<dim> &p) const
