@@ -137,7 +137,7 @@ namespace MeltPoolDG::RadiativeTransport
     const auto diagonal               = (second_vertex - first_vertex).norm();
     const auto maximum_diagonal_cells = diagonal / GridTools::minimal_cell_diameter(tria, mapping);
 
-    parameters.max_steps = maximum_diagonal_cells * parameters.optics.max_reflections;
+    parameters.max_steps = maximum_diagonal_cells * parameters.optics.max_reflections * 1000;
 
     // All cells must be axis-aligned boxes.
     std::size_t wrong_cells = 0;

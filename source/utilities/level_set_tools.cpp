@@ -221,7 +221,7 @@ namespace MeltPoolDG::LevelSet::Tools
   {
     // data structures for marching-cube algorithm
     const dealii::QGaussSimplex<dim == 1 ? 1 : dim - 1> surface_quad(dof_handler.get_fe().degree +
-                                                                     2);
+                                                                     1);
 
     dealii::GridTools::MarchingCubeAlgorithm<dim,
                                              dealii::LinearAlgebra::distributed::Vector<number>>

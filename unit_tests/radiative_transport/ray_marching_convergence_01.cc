@@ -416,7 +416,7 @@ main(int argc, char *argv[])
   for (unsigned int i = 3; i <= 6; i++)
     {
       pcout << "Mesh refinements: " << i << std::endl;
-      run_study<2>({32}, {1}, i);
+      run_study<2>({32}, {10}, i);
     }
   // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
   //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});

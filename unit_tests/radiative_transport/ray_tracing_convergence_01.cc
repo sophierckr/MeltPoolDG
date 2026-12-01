@@ -215,7 +215,8 @@ namespace
     indicator.zero_out_ghost_values();
     indicator.add(0.5);
 
-    Heat::LaserData<double> laser_data; // absorptivity one, beam in negative dim-1 direction
+    Heat::LaserData<double>
+      laser_data; // absorptivity one, beam in negative dim-1 direction, other stuff is not used
     laser_data.post(dim);
 
     ScratchData<dim, dim, double> scratch_data(mpi_comm, 0, false);
@@ -411,10 +412,10 @@ main(int argc, char *argv[])
   std::vector<unsigned int> rays_per_cell;
   for (unsigned int n = 4 * 4; n <= 128 * 4; n *= 2)
     rays_per_cell.push_back(n);
-  for (unsigned int i = 3; i <= 6; i++)
+  for (unsigned int i = 3; i <= 3; i++)
     {
       pcout << "Mesh refinements: " << i << std::endl;
-      run_study<2>({32}, {1}, i);
+      run_study<2>({1}, {1000}, 4);
     }
   // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
   //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});

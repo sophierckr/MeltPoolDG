@@ -27,6 +27,7 @@
 #include <deal.II/numerics/vector_tools.h>
 
 #include "meltpooldg/heat/laser_intensity_profiles.hpp"
+#include "meltpooldg/radiative_transport/ray_marching.hpp"
 #include "meltpooldg/radiative_transport/ray_rhs_assembly.hpp"
 #include <meltpooldg/core/scratch_data.hpp>
 #include <meltpooldg/heat/laser_data.hpp>
@@ -232,10 +233,8 @@ namespace
         parameters.optics.refractive_index_material = 1.0;
         parameters.optics.max_reflections           = 1;
 
-        const RadiativeTransport::RayTracing<dim, double> ray_tracer(dof_handler,
-                                                                     level_set,
-                                                                     parameters,
-                                                                     mpi_comm);
+        const RadiativeTransport::RayMarching<dim, double> ray_tracer(parameters, mpi_comm);
+        ray_tracer.reinit(dof_handler, level_set);
 
         // RayTracing does not report lost energy (reflected remainder) yet, so total == energy_in
         // cannot be checked. Every ray interacts once and the reflectivity is smallest at normal
@@ -426,7 +425,7 @@ namespace
     // const auto profile = std::make_shared<Heat::UniformIntensityProfile<dim, double>>(
     //   [beam_power]() { return beam_power; });
     // profile->set_time(0.0);
-    const double erf_a = std::erf(std::numbers::sqrt2 * a / beam_radius);
+    const double erf_a = std::erf(std::numbers::sqrt2 * 0.5 / beam_radius);
     double       energy_analytic;
     if constexpr (dim == 2)
       energy_analytic = beam_power * std::sqrt(2.0 / dealii::numbers::PI) / beam_radius * erf_a;
@@ -461,15 +460,17 @@ namespace
       {
         typename RadiativeTransport::RayData<double> parameters;
         parameters.marching_cube_subdivisions       = n_subdivisions;
-        parameters.optics.energy_threshold          = 1e-7;
+        parameters.optics.energy_threshold          = 1e-12;
         parameters.optics.refractive_index_incident = 1.0;
         parameters.optics.refractive_index_material = 1.0;
         parameters.optics.max_reflections           = 1;
+        parameters.max_steps                        = 1410065407;
 
-        const RadiativeTransport::RayTracing<dim, double> ray_tracer(dof_handler,
-                                                                     level_set,
-                                                                     parameters,
-                                                                     mpi_comm);
+        RadiativeTransport::RayTracing<dim, double> ray_tracer(dof_handler,
+                                                               level_set,
+                                                               parameters,
+                                                               mpi_comm);
+        // ray_tracer.reinit(dof_handler,level_set);
 
         // RayTracing does not report lost energy (reflected remainder) yet, so total == energy_in
         // cannot be checked. Every ray interacts once and the reflectivity is smallest at normal
@@ -630,7 +631,7 @@ main(int argc, char *argv[])
   for (unsigned int i = 6; i <= 6; i++)
     {
       pcout << "Mesh refinements: " << i << std::endl;
-      run_with_gauss_laser<2>({5}, {200}, i);
+      run_with_gauss_laser<2>({64}, {600}, i);
     }
   // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
   //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});

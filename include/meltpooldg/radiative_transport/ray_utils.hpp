@@ -300,7 +300,7 @@ namespace MeltPoolDG::RadiativeTransport
       }
 
     std::vector<Ray<dim, number>> rays;
-    rays.reserve(n_rays / n_ranks + 1);
+    rays.reserve(n_rays * 2 / n_ranks + 1);
 
     // Round-robin over the ranks: ray i is created on rank i % n_ranks
     for (std::size_t id = rank; id < n_rays; id += n_ranks)
@@ -313,7 +313,7 @@ namespace MeltPoolDG::RadiativeTransport
             left_corner += offset * basis[k];
             rest /= n_per_direction;
           }
-        dealii::QGauss<dim - 1> gauss(3);
+        dealii::QGauss<dim - 1> gauss(2);
         number                  intensity = 0;
         Point<dim>              new_origin;
         for (size_t i = 0; i < gauss.size(); i++)
@@ -324,6 +324,7 @@ namespace MeltPoolDG::RadiativeTransport
             number point_intensity = gauss.weight(i) * intensity_profile.value(point);
             intensity += point_intensity;
             new_origin += point_intensity * point;
+            rays.push_back({point, direction, point_intensity * measure, id * 2 + i});
           }
         if (intensity > 0)
           new_origin /= intensity;
@@ -333,7 +334,7 @@ namespace MeltPoolDG::RadiativeTransport
             for (unsigned int k = 0; k < dim - 1; ++k)
               new_origin += 0.5 * delta * basis[k];
           }
-        rays.push_back({new_origin, direction, intensity * measure, id});
+        // rays.push_back({new_origin, direction, intensity * measure, id});
       }
 
     return rays;
