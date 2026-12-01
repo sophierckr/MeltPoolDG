@@ -557,49 +557,50 @@ namespace MeltPoolDG::Heat
 
         heat_source_vals.reinit(T_dof_cell, unit_points);
 
-        for (unsigned int q = 0; q < n_points; ++q)
+        /*for (unsigned int q = 0; q < n_points; ++q)
           {
-            // If a normal vector field is given, use it to compute the unit normal to the
-            // interface. Otherwise use the gradient of the level set field.
+            //  If a normal vector field is given, use it to compute the unit normal to the
+            //  interface. Otherwise use the gradient of the level set field.
             const auto unit_normal =
               normal_vector ? MeltPoolDG::VectorTools::to_vector<dim>(normal_vals->get_value(q)) :
-                              ls.get_gradient(q) / std::max(ls.get_gradient(q).norm(), 1e-6);
-            /*const unsigned int n_q_per_simplex =
-              QGaussSimplex<dim == 1 ? 1 : dim - 1>(scratch_data.get_fe(ls_dof_idx).degree +
-            1).size(); for (unsigned int q = 0; q < n_points; ++q)
+                              ls.get_gradient(q) / std::max(ls.get_gradient(q).norm(), 1e-6);*/
+        const unsigned int n_q_per_simplex =
+          QGaussSimplex < dim == 1 ? 1 :
+                                     dim - 1 > (scratch_data.get_fe(ls_dof_idx).degree + 1).size();
+        for (unsigned int q = 0; q < n_points; ++q)
+          {
+            Tensor<1, dim, number> unit_normal;
+            if (normal_vector)
+              unit_normal = MeltPoolDG::VectorTools::to_vector<dim>(normal_vals->get_value(q));
+            else
               {
-                Tensor<1, dim, number> unit_normal;
-                if (normal_vector)
-                  unit_normal = MeltPoolDG::VectorTools::to_vector<dim>(normal_vals->get_value(q));
-                else
+                const auto gradient = ls.get_gradient(q);
+                unit_normal         = gradient / std::max(gradient.norm(), 1e-6);
+
+                if constexpr (dim > 1)
                   {
-                    const auto gradient = ls.get_gradient(q);
-                    unit_normal         = gradient / std::max(gradient.norm(), 1e-6);
-
-                    if constexpr (dim > 1)
+                    const unsigned int     first = (q / n_q_per_simplex) * n_q_per_simplex;
+                    Tensor<1, dim, number> n;
+                    if constexpr (dim == 2)
                       {
-                        const unsigned int     first = (q / n_q_per_simplex) * n_q_per_simplex;
-                        Tensor<1, dim, number> n;
-                        if constexpr (dim == 2)
-                          {
-                            // all points of a segment are collinear: use first and last
-                            const Tensor<1, dim, number> t =
-                              points_real[first + n_q_per_simplex - 1] - points_real[first];
-                            n[0] = -t[1];
-                            n[1] = t[0];
-                          }
-                        else
-                          n = cross_product_3d(points_real[first + 1] - points_real[first],
-                                               points_real[first + 2] - points_real[first]);
-
-                        if (n.norm() > 0.0) // degenerate simplex (JxW = 0): keep the gradient
-                          {
-                            if (n * gradient < 0.0)
-                              n *= -1.0; // same orientation as the gradient (into the liquid)
-                            unit_normal = n / n.norm();
-                          }
+                        // all points of a segment are collinear: use first and last
+                        const Tensor<1, dim, number> t =
+                          points_real[first + n_q_per_simplex - 1] - points_real[first];
+                        n[0] = -t[1];
+                        n[1] = t[0];
                       }
-                  }*/
+                    else
+                      n = cross_product_3d(points_real[first + 1] - points_real[first],
+                                           points_real[first + 2] - points_real[first]);
+
+                    if (n.norm() > 0.0) // degenerate simplex (JxW = 0): keep the gradient
+                      {
+                        if (n * gradient < 0.0)
+                          n *= -1.0; // same orientation as the gradient (into the liquid)
+                        unit_normal = n / n.norm();
+                      }
+                  }
+              }
 
             const auto ls_at_q = ls.get_value(q);
             const auto result =

@@ -154,7 +154,7 @@ namespace
             const unsigned int               n_mesh_refinements = 4)
   {
     const MPI_Comm mpi_comm = MPI_COMM_WORLD;
-    const double   a        = 100e-6; // fits with the measurements of the fixed meltpool
+    const double   a        = 100e-6 * 1e3; // fits with the measurements of the fixed meltpool
     const double   h        = 2.0 * a / (1u << n_mesh_refinements);
     const double   eps      = 2.0 * h;
 
@@ -194,10 +194,10 @@ namespace
     constraints.close();
 
     const double beam_power  = 87.5;
-    const double beam_radius = 70e-6;
+    const double beam_radius = 70e-6 * 1e3;
 
     Point<dim> center;
-    center[dim - 1] = 50e-6;
+    center[dim - 1] = 50e-6 * 1e3;
 
     const auto direction = downward_direction<dim>();
 
@@ -228,8 +228,12 @@ namespace
     const Heat::LaserHeatSourceProjectionBased<dim, double> projection(
       laser_data, profile, false, laser_data.delta_approximation_phase_weighted);
     VectorType rhs_projection;
+    const auto projection_start = std::chrono::steady_clock::now();
     projection.compute_interfacial_heat_source_sharp(
       rhs_projection, scratch_data, dof_idx, indicator, dof_idx);
+    const double projection_ms = elapsed_ms(projection_start, mpi_comm);
+    pcout << "Projection: " << std::fixed << std::setprecision(4) << projection_ms << " ms"
+          << std::defaultfloat << std::endl;
     write_rhs(dof_handler, level_set, rhs_projection, mapping, mpi_comm, "projected_rhs");
 
     const double projection_energy =
@@ -415,7 +419,7 @@ main(int argc, char *argv[])
   for (unsigned int i = 3; i <= 3; i++)
     {
       pcout << "Mesh refinements: " << i << std::endl;
-      run_study<2>({1}, {1000}, 4);
+      run_study<2>({1000}, {5000, 1000, 2000}, 5);
     }
   // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
   //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});
