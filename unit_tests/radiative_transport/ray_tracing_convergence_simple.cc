@@ -1,9 +1,3 @@
-// Convergence study of the ray tracing heat source against the interface projection: the rhs for a
-// range of marching-cube subdivisions and rays per cell is compared against
-// LaserModelType::interface_projection_sharp on the same background mesh. The background mesh and
-// the projection are set up once per dimension, the ray tracer (interface reconstruction) once per
-// number of subdivisions.
-
 #include <deal.II/base/conditional_ostream.h>
 #include <deal.II/base/function.h>
 #include <deal.II/base/mpi.h>
@@ -27,7 +21,6 @@
 #include <deal.II/numerics/vector_tools.h>
 
 #include "meltpooldg/heat/laser_intensity_profiles.hpp"
-// #include "meltpooldg/radiative_transport/ray_marching.hpp"
 #include "meltpooldg/radiative_transport/ray_rhs_assembly.hpp"
 #include <meltpooldg/core/scratch_data.hpp>
 #include <meltpooldg/heat/laser_data.hpp>
@@ -41,7 +34,6 @@
 
 #include <Kokkos_Core.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -64,6 +56,50 @@ const std::string study_filename = "ray_tracing_convergence_01.csv";
 
 namespace
 {
+  enum class Geometry
+  {
+    horizontal_plane,
+    tilted_plane,
+    parabola,
+    fixed_melt_pool
+  };
+
+  enum class LaserProfile
+  {
+    gauss,
+    uniform
+  };
+
+  std::string
+  to_string(const Geometry geometry)
+  {
+    switch (geometry)
+      {
+        case Geometry::horizontal_plane:
+          return "horizontal_plane";
+        case Geometry::tilted_plane:
+          return "tilted_plane";
+        case Geometry::parabola:
+          return "parabola";
+        case Geometry::fixed_melt_pool:
+          return "fixed_melt_pool";
+      }
+    return "unknown";
+  }
+
+  std::string
+  to_string(const LaserProfile laser_profile)
+  {
+    switch (laser_profile)
+      {
+        case LaserProfile::gauss:
+          return "gauss";
+        case LaserProfile::uniform:
+          return "uniform";
+      }
+    return "unknown";
+  }
+
   template <int dim>
   Tensor<1, dim>
   downward_direction()
@@ -72,6 +108,7 @@ namespace
     direction[dim - 1] = -1.0;
     return direction;
   }
+
   template <int dim>
   void
   write_background(const DoFHandler<dim> &dof_handler,
@@ -89,37 +126,56 @@ namespace
     data_out.write_vtu_in_parallel(basename + ".vtu", mpi_comm);
   }
 
+  // Level set of the test geometries, positive (metal) below the interface. All interfaces lie
+  // below y = 0.3 in the domain [-1, 1]^dim, so rays starting at y = 1 are always above.
   template <int dim>
   double
-  surface_value(const dealii::Point<dim> &point)
+  surface_value(const dealii::Point<dim> &point, const Geometry geometry)
   {
-    /*return std::clamp(-(point[dim - 1] - 100 + point[0] * 100) / std::sqrt(1.0 + 100.0 * 100.0),
-                      -0.5,
-                      0.5);*/
-    // constexpr double slope = - 2.0/8.0;
-    // return (-point[dim - 1] - 0.25*1.5 + slope * point[0]) / std::sqrt(1.0 + slope * slope);
-    constexpr double y_bottom  = -0.6; // depth of the pool, deliberately not on a mesh node
-    constexpr double curvature = 0.9;  // interface at y = 0.3 for x = +-1, wall slope +-1.8
+    switch (geometry)
+      {
+        case Geometry::horizontal_plane:
+          return -point[dim - 1] - 0.4;
 
-    double r2 = 0.0; // squared distance from the vertical axis (paraboloid in 3D)
-    for (unsigned int d = 0; d < dim - 1; ++d)
-      r2 += point[d] * point[d];
+          case Geometry::tilted_plane: {
+            constexpr double slope = -2.0 / 8.0;
+            return (-point[dim - 1] - 0.25 * 1.5 + slope * point[0]) /
+                   std::sqrt(1.0 + slope * slope);
+          }
 
-    return y_bottom + curvature * r2 - point[dim - 1];
-    // return std::clamp(-point[dim-1]+0.4,-0.5,0.5);
+          case Geometry::parabola: {
+            constexpr double y_bottom  = -0.6;
+            constexpr double curvature = 0.9;
+
+            double r2 = 0.0;
+            for (unsigned int d = 0; d < dim - 1; ++d)
+              r2 += point[d] * point[d];
+
+            return y_bottom + curvature * r2 - point[dim - 1];
+          }
+
+          case Geometry::fixed_melt_pool: {
+            // By default defined in [-1,1] now, same as the others, change length_scale in
+            // run_study to 100e-6 to get the original size
+            constexpr double           reference_length = 100e-6;
+            FixedMeltPoolLevelSet<dim> level_set_function(LevelSet::LevelSetType::signed_distance);
+            return level_set_function.value(point * reference_length) / reference_length;
+          }
+      }
+
+    AssertThrow(false, ExcNotImplemented());
+    return 0.0;
   }
 
   template <int dim>
   void
-  write_rhs(
-    const DoFHandler<dim>                                            &dof_handler,
-    const VectorType                                                 &level_set,
-    VectorType                                                       &rhs,
-    const Mapping<dim>                                               &mapping,
-    const MPI_Comm                                                    mpi_comm,
-    const std::string                                                &basename,
-    VectorType                                                       *difference    = nullptr,
-    const std::vector<RadiativeTransport::Intersection<dim, double>> *intersections = nullptr)
+  write_rhs(const DoFHandler<dim> &dof_handler,
+            const VectorType      &level_set,
+            VectorType            &rhs,
+            const Mapping<dim>    &mapping,
+            const MPI_Comm         mpi_comm,
+            const std::string     &basename,
+            VectorType            *difference = nullptr)
   {
     rhs.update_ghost_values(); // DataOut needs ghost values
 
@@ -132,36 +188,64 @@ namespace
         data_out.add_data_vector(dof_handler, *difference, "diff_rhs");
       }
 
-    // Energy per cell (debug output: are these the expected cells?)
-    if (intersections != nullptr)
-      {
-        Vector<float> cell_energy(dof_handler.get_triangulation().n_active_cells());
-        for (const auto &hit : *intersections)
-          cell_energy[hit.cell_index] += hit.absorbed_ray.energy;
-        data_out.add_data_vector(cell_energy, "cell_energy", DataOut<dim>::type_cell_data);
-      }
-
     data_out.build_patches(mapping);
     data_out.write_vtu_in_parallel(basename + ".vtu", mpi_comm);
   }
 
   template <int dim>
   void
-  run_with_gauss_laser(const std::vector<unsigned int> &subdivisions,
-                       const std::vector<unsigned int> &rays_per_cell,
-                       const unsigned int               n_mesh_refinements = 4)
+  run_study(const Geometry                   geometry,
+            const LaserProfile               laser_profile,
+            const std::vector<unsigned int> &subdivisions,
+            const std::vector<unsigned int> &rays_per_cell,
+            const unsigned int               n_mesh_refinements   = 4,
+            const bool                       rays_per_gauss_point = false,
+            const double                     length_scale         = 1.0)
   {
-    const MPI_Comm mpi_comm = MPI_COMM_WORLD;
-    const double   a        = 1;
-    const double   h        = 2.0 * a / (1u << n_mesh_refinements);
+    const MPI_Comm mpi_comm      = MPI_COMM_WORLD;
+    const double   a             = length_scale;
+    const double   h             = 2.0 * a / (1u << n_mesh_refinements);
+    const double   contour_value = 0.0;
 
     const unsigned int rank = Utilities::MPI::this_mpi_process(mpi_comm);
 
     dealii::ConditionalOStream pcout(std::cout, rank == 0);
 
+    pcout << "Geometry: " << to_string(geometry) << ", laser profile: " << to_string(laser_profile)
+          << ", mesh refinements: " << n_mesh_refinements << std::endl;
+
+    // all output files of this run share the prefix
+    const std::string run_name = "ray_tracing_" + to_string(geometry) + "_" +
+                                 to_string(laser_profile) + "_" + Utilities::int_to_string(dim) +
+                                 "d_ref" + Utilities::int_to_string(n_mesh_refinements);
+
     parallel::distributed::Triangulation<dim> triangulation(mpi_comm);
     GridGenerator::hyper_cube(triangulation, -a, a);
-    triangulation.refine_global(n_mesh_refinements);
+
+
+    for (unsigned int step = 0; step < n_mesh_refinements; ++step)
+      {
+        for (const auto &cell : triangulation.active_cell_iterators())
+          {
+            if (!cell->is_locally_owned())
+              continue;
+
+            double min_value = std::numeric_limits<double>::max();
+            double max_value = std::numeric_limits<double>::lowest();
+            for (const auto v : cell->vertex_indices())
+              {
+                const double value =
+                  length_scale *
+                  surface_value<dim>(Point<dim>(cell->vertex(v) / length_scale), geometry);
+                min_value = std::min(min_value, value);
+                max_value = std::max(max_value, value);
+              }
+
+            if (min_value <= contour_value && max_value >= contour_value)
+              cell->set_refine_flag();
+          }
+        triangulation.execute_coarsening_and_refinement();
+      }
 
     MappingQGeneric<dim> mapping(1);
     FE_Q<dim>            fe(1);
@@ -176,16 +260,13 @@ namespace
 
     VectorTools::interpolate(mapping,
                              dof_handler,
-                             ScalarFunctionFromFunctionObject<dim>(&surface_value<dim>),
+                             ScalarFunctionFromFunctionObject<dim>([geometry](const Point<dim> &p) {
+                               return surface_value<dim>(p, geometry);
+                             }),
                              level_set);
     level_set.update_ghost_values();
 
-    write_background(dof_handler,
-                     level_set,
-                     mapping,
-                     mpi_comm,
-                     "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
-                       "d_background");
+    write_background(dof_handler, level_set, mapping, mpi_comm, run_name + "_background");
 
     AffineConstraints<double> constraints;
     constraints.reinit(dof_handler.locally_owned_dofs(),
@@ -193,24 +274,41 @@ namespace
     constraints.close();
 
     const double beam_power  = 100;
-    const double beam_radius = 0.5;
+    const double beam_radius = 0.5 * length_scale; // only used by the Gauss profile
 
-    Point<dim> center(0, 1.0);
+    Point<dim> center;
+    center[dim - 1] = length_scale;
 
     const auto direction = downward_direction<dim>();
 
-    const auto profile = std::make_shared<const Heat::GaussProjectionIntensityProfile<dim, double>>(
-      beam_power, beam_radius, center, direction);
-    // const auto profile = std::make_shared<Heat::UniformIntensityProfile<dim, double>>(
-    //  [beam_power]() { return beam_power; });
-    // profile->set_time(0.0);
-    const double erf_a = std::erf(std::numbers::sqrt2 * a / beam_radius);
-    double       energy_analytic;
-    if constexpr (dim == 2)
-      energy_analytic = beam_power * std::sqrt(2.0 / dealii::numbers::PI) / beam_radius * erf_a;
-    else
-      energy_analytic = beam_power * erf_a * erf_a;
+    // energy through the beam cross section [-a, a]^(dim-1), which every ray hits exactly once
+    std::shared_ptr<const Function<dim, double>> profile;
+    double                                       energy_analytic = 0.0;
+    switch (laser_profile)
+      {
+          case LaserProfile::gauss: {
+            profile = std::make_shared<const Heat::GaussProjectionIntensityProfile<dim, double>>(
+              beam_power, beam_radius, center, direction);
 
+            const double erf_a = std::erf(std::numbers::sqrt2 * a / beam_radius);
+            if constexpr (dim == 2)
+              energy_analytic =
+                beam_power * std::sqrt(2.0 / dealii::numbers::PI) / beam_radius * erf_a;
+            else
+              energy_analytic = beam_power * erf_a * erf_a;
+            break;
+          }
+          case LaserProfile::uniform: {
+            // intensity beam_power everywhere, no radius
+            auto uniform = std::make_shared<Heat::UniformIntensityProfile<dim, double>>(
+              [beam_power]() { return beam_power; });
+            uniform->set_time(0.0);
+            profile = uniform;
+
+            energy_analytic = beam_power * std::pow(2.0 * a, dim - 1);
+            break;
+          }
+      }
 
     VectorType indicator(level_set);
     indicator.zero_out_ghost_values();
@@ -230,7 +328,8 @@ namespace
     VectorType rhs_projection;
     projection.compute_interfacial_heat_source_sharp(
       rhs_projection, scratch_data, dof_idx, indicator, dof_idx);
-    write_rhs(dof_handler, level_set, rhs_projection, mapping, mpi_comm, "projected_rhs");
+    write_rhs(
+      dof_handler, level_set, rhs_projection, mapping, mpi_comm, run_name + "_projected_rhs");
 
     const double projection_energy =
       rhs_projection.mean_value() * static_cast<double>(rhs_projection.size());
@@ -243,13 +342,12 @@ namespace
         parameters.optics.refractive_index_incident = 1.0;
         parameters.optics.refractive_index_material = 1.0;
         parameters.optics.max_reflections           = 1;
-        parameters.max_steps                        = 1410065407;
+        // FIXME Irgendwie ist die maximale Schrittzahl sketchy
 
         RadiativeTransport::RayTracing<dim, double> ray_tracer(dof_handler,
                                                                level_set,
                                                                parameters,
                                                                mpi_comm);
-        // ray_tracer.reinit(dof_handler,level_set);
 
         // RayTracing does not report lost energy (reflected remainder) yet, so total == energy_in
         // cannot be checked. Every ray interacts once and the reflectivity is smallest at normal
@@ -259,8 +357,7 @@ namespace
           RadiativeTransport::fresnel_reflectivity(parameters.optics.refractive_index_incident,
                                                    parameters.optics.refractive_index_material,
                                                    1.0);
-        const std::string prefix = "ray_tracing_fixed_meltpool_" + Utilities::int_to_string(dim) +
-                                   "d_mc" + Utilities::int_to_string(n_subdivisions);
+        const std::string prefix = run_name + "_mc" + Utilities::int_to_string(n_subdivisions);
         std::vector<std::pair<double, std::string>> rhs_diff_series;
 
         // one postprocessor per number of subdivisions, so the intersections form one time series
@@ -274,10 +371,8 @@ namespace
 
         for (const unsigned int n_rays_per_cell : rays_per_cell)
           {
-            const std::string basename = "ray_tracing_fixed_meltpool_" +
-                                         Utilities::int_to_string(dim) + "d_mc" +
-                                         Utilities::int_to_string(n_subdivisions) + "_rays" +
-                                         Utilities::int_to_string(n_rays_per_cell);
+            const std::string basename =
+              prefix + "_rays" + Utilities::int_to_string(n_rays_per_cell);
 
             const auto local_rays =
               RadiativeTransport::make_laser_rays<dim, double>(center,
@@ -287,7 +382,8 @@ namespace
                                                                h / n_rays_per_cell,
                                                                rank,
                                                                Utilities::MPI::n_mpi_processes(
-                                                                 mpi_comm));
+                                                                 mpi_comm),
+                                                               rays_per_gauss_point);
 
             double       local_ray_energy = 0.0;
             unsigned int local_n_rays = 0; // rays below the energy threshold are dropped by tracers
@@ -299,11 +395,6 @@ namespace
               }
             const double       energy_in = Utilities::MPI::sum(local_ray_energy, mpi_comm);
             const unsigned int n_rays    = Utilities::MPI::sum(local_n_rays, mpi_comm);
-
-            /*check_close(energy_in,
-                        energy_analytic,
-                        5e-3 * energy_analytic,
-                        "Wrong energy of the generated rays");*/
 
             const auto intersections = ray_tracer.trace(local_rays);
 
@@ -334,45 +425,43 @@ namespace
             RadiativeTransport::assemble_ray_energy_rhs(
               intersections, dof_handler, constraints, rhs, true);
 
-            AssertThrow(std::abs(rhs.mean_value() * static_cast<double>(rhs.size()) -
-                                 absorbed_energy) < 1e-12 * absorbed_energy,
-                        ExcMessage("Sum of rhs " + std::to_string(rhs.l1_norm()) +
+            const double ray_rhs_energy = rhs.mean_value() * static_cast<double>(rhs.size());
+            AssertThrow(std::abs(ray_rhs_energy - absorbed_energy) < 1e-12 * absorbed_energy,
+                        ExcMessage("Sum of rhs " + std::to_string(ray_rhs_energy) +
                                    " does not match the energy " + std::to_string(absorbed_energy) +
                                    " of the hits."));
 
             // difference in the total energy
             const double energy_deviation =
-              std::abs(projection_energy - absorbed_energy) / 1.0; // absorbed_energy;
+              std::abs(projection_energy - absorbed_energy) / energy_analytic;
 
             // the difference in the specific entries of the rhs
             VectorType difference(rhs_projection);
             difference.zero_out_ghost_values();
             difference.add(-1.0, rhs);
-            const double rhs_deviation = difference.l1_norm() / absorbed_energy;
+            const double rhs_deviation = difference.l1_norm() / energy_analytic;
 
-            pcout << dim << "D, " << n_subdivisions << " MC subdivisions, " << n_rays_per_cell
+            pcout << to_string(geometry) << ", " << to_string(laser_profile) << ", " << dim << "D, "
+                  << n_subdivisions << " MC subdivisions, " << n_rays_per_cell
                   << " rays per cell, energy deviation " << std::scientific << std::setprecision(1)
                   << energy_deviation << ", rhs deviation " << rhs_deviation << std::defaultfloat
                   << std::endl;
             pcout << std::scientific << std::setprecision(8) << "analytic - rays "
                   << (energy_analytic - absorbed_energy) / energy_analytic
                   << ", analytic - projection "
-                  << (energy_analytic - projection_energy) / energy_analytic << std::endl;
+                  << (energy_analytic - projection_energy) / energy_analytic << std::defaultfloat
+                  << std::endl;
             if (rank == 0)
               {
                 std::ofstream file(study_filename, std::ios::app);
-                file << std::scientific << std::setprecision(12) << dim << "," << n_subdivisions
+                file << to_string(geometry) << "," << to_string(laser_profile) << ","
+                     << std::scientific << std::setprecision(12) << dim << "," << n_subdivisions
                      << "," << h << "," << n_rays_per_cell << "," << n_rays << ","
                      << absorbed_energy << "," << energy_deviation << "," << rhs_deviation << "\n";
               }
 
-            // TODO: tolerances are estimates
-            /*check_close(energy_deviation, 0.0, 1e-2, "Total energy of the interface projection");
-            check_close(rhs_deviation,
-                        0.0,
-                        0.5 / n_rays_per_cell,
-                        "L1 difference between the ray rhs and the interface projection");*/
             rhs_diff_series.emplace_back(n_rays_per_cell, basename + "_rhs.vtu");
+            difference /= energy_analytic;
             write_rhs(
               dof_handler, level_set, rhs, mapping, mpi_comm, basename + "_rhs", &difference);
 
@@ -396,24 +485,32 @@ main(int argc, char *argv[])
 
   if (initialize_kokkos)
     Kokkos::initialize(argc, argv);
-  const unsigned int         rank = Utilities::MPI::this_mpi_process(MPI_COMM_WORLD);
-  dealii::ConditionalOStream pcout(std::cout, rank == 0);
-  if (rank == 0)
-    std::ofstream(study_filename) << "dim,mc_subdivisions,cell_size,rays_per_cell,n_rays,"
-                                     "absorbed_energy,energy_deviation,rhs_deviation\n";
 
-  // the projection uses Marching Cubes with three subdivisions
+  if (Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+    std::ofstream(study_filename)
+      << "geometry,laser_profile,dim,mc_subdivisions,cell_size,rays_per_cell,n_rays,"
+         "absorbed_energy,energy_deviation,rhs_deviation\n";
+
   std::vector<unsigned int> rays_per_cell;
-  for (unsigned int n = 64; n <= 2048 * 4; n *= 2)
+  for (unsigned int n = 512; n <= 2048; n *= 2)
     rays_per_cell.push_back(n);
+  std::vector<unsigned int> mc_subdivisions;
+  for (unsigned int n = 64; n <= 2048 * 4; n *= 2)
+    mc_subdivisions.push_back(n);
 
-  // for (unsigned int i = 6; i <= 6; i++)
-
-  pcout << "Mesh refinements: " << 1 << std::endl;
-  run_with_gauss_laser<2>({1}, {4000}, 3);
-
-  // run_study<2>({0,3,10,50,100,200}, {32,64,128,256,512});
-  //  run_study<3>({1, 2, 3, 4, 8}, {1, 2, 4, 8, 16});
+  // run_study<2>(Geometry::horizontal_plane, LaserProfile::gauss, {2}, {8}, 4, false);
+  // run_study<2>(Geometry::tilted_plane, LaserProfile::gauss, {2}, {8}, 4, false);
+  // run_study<2>(Geometry::fixed_melt_pool, LaserProfile::gauss, {1000}, rays_per_cell, 4, false);
+  /*run_study<2>(
+  Geometry::fixed_melt_pool, LaserProfile::gauss, {1000}, rays_per_cell, 3, false);
+    run_study<2>(
+  Geometry::fixed_melt_pool, LaserProfile::gauss, {1000}, rays_per_cell, 4, false);
+run_study<2>(
+  Geometry::fixed_melt_pool, LaserProfile::gauss, {1000}, rays_per_cell, 5, false);*/
+  run_study<3>(Geometry::fixed_melt_pool, LaserProfile::gauss, {3}, {10}, 3, false);
+  // run_study<2>(Geometry::parabola, LaserProfile::gauss, {1000}, {1000}, 4, false);
+  //  run_study<2>(Geometry::horizontal_plane, LaserProfile::uniform, {1}, {16}, 3);
+  //  run_study<2>(Geometry::tilted_plane, LaserProfile::gauss, {1}, {16}, 3);
 
   if (initialize_kokkos)
     Kokkos::finalize();

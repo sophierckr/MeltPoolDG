@@ -255,7 +255,8 @@ namespace MeltPoolDG::RadiativeTransport
                   const number                  radius,
                   const number                  spacing,
                   const unsigned int            rank,
-                  const unsigned int            n_ranks)
+                  const unsigned int            n_ranks,
+                  const bool                    rays_per_gauss_point = false)
   {
     AssertThrow(radius > 0, ExcMessage("The radius must be positive."));
     AssertThrow(spacing > 0, ExcMessage("The ray spacing must be positive."));
@@ -324,7 +325,8 @@ namespace MeltPoolDG::RadiativeTransport
             number point_intensity = gauss.weight(i) * intensity_profile.value(point);
             intensity += point_intensity;
             new_origin += point_intensity * point;
-            rays.push_back({point, direction, point_intensity * measure, id * 2 + i});
+            if (rays_per_gauss_point)
+              rays.push_back({point, direction, point_intensity * measure, id * 2 + i});
           }
         if (intensity > 0)
           new_origin /= intensity;
@@ -334,7 +336,8 @@ namespace MeltPoolDG::RadiativeTransport
             for (unsigned int k = 0; k < dim - 1; ++k)
               new_origin += 0.5 * delta * basis[k];
           }
-        // rays.push_back({new_origin, direction, intensity * measure, id});
+        if (not rays_per_gauss_point)
+          rays.push_back({new_origin, direction, intensity * measure, id});
       }
 
     return rays;
@@ -347,7 +350,8 @@ namespace MeltPoolDG::RadiativeTransport
                             const float,
                             const float,
                             const unsigned int,
-                            const unsigned int);
+                            const unsigned int,
+                            const bool);
   template std::vector<Ray<2, double>>
   make_laser_rays<2, double>(const Point<2> &,
                              const Tensor<1, 2, double> &,
@@ -355,7 +359,8 @@ namespace MeltPoolDG::RadiativeTransport
                              const double,
                              const double,
                              const unsigned int,
-                             const unsigned int);
+                             const unsigned int,
+                             const bool);
   template std::vector<Ray<3, float>>
   make_laser_rays<3, float>(const Point<3> &,
                             const Tensor<1, 3, float> &,
@@ -363,7 +368,8 @@ namespace MeltPoolDG::RadiativeTransport
                             const float,
                             const float,
                             const unsigned int,
-                            const unsigned int);
+                            const unsigned int,
+                            const bool);
   template std::vector<Ray<3, double>>
   make_laser_rays<3, double>(const Point<3> &,
                              const Tensor<1, 3, double> &,
@@ -371,7 +377,8 @@ namespace MeltPoolDG::RadiativeTransport
                              const double,
                              const double,
                              const unsigned int,
-                             const unsigned int);
+                             const unsigned int,
+                             const bool);
 
 
 } // namespace MeltPoolDG::RadiativeTransport
