@@ -1,3 +1,4 @@
+#include "meltpooldg/radiative_transport/ray_rhs_assembly.hpp"
 #include <meltpooldg/heat/heat_cut_operation.hpp>
 //
 
@@ -379,6 +380,8 @@ namespace MeltPoolDG::Heat
     newton.residual = [&](const VectorType & /*solution_update*/, VectorType &rhs) {
       update_ghost_values();
       heat_operator->create_rhs(rhs, solution_history.get_recent_old_solution());
+      if (use_ray_hits)
+        rhs.add(time_iterator.get_current_time_increment(), ray_rhs);
     };
 
     newton.solve_with_jacobian = [this](const VectorType &rhs, VectorType &solution_update) -> int {
@@ -431,6 +434,21 @@ namespace MeltPoolDG::Heat
   {
     if (not ready_for_time_advance)
       init_time_advance();
+
+    if constexpr (dim > 1)
+      if (use_ray_hits)
+        {
+          scratch_data.initialize_dof_vector(ray_rhs, heat_cut_dof_idx);
+          RadiativeTransport::assemble_ray_energy_rhs(ray_hits,
+                                                      scratch_data.get_dof_handler(
+                                                        heat_cut_dof_idx),
+                                                      scratch_data.get_constraint(heat_cut_dof_idx),
+                                                      ray_rhs,
+                                                      true,
+                                                      scratch_data.get_mapping(),
+                                                      heat_operator->get_laser_component_weights());
+        }
+
 
     const ScopedName                 scope_n("solve");
     const dealii::TimerOutput::Scope scope_t(scratch_data.get_timer(), scope_n);

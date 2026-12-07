@@ -100,6 +100,36 @@ namespace MeltPoolDG::Heat
                                                          heat_quad_idx,
                                                          false /* zero_out */);
                   }
+                else if (simulation_case->parameters.laser.is_ray_based())
+                  {
+                    const auto comm = simulation_case->mpi_communicator;
+
+                    dealii::Timer timer;
+                    auto          heat_cut_operation =
+                      dynamic_cast<HeatCutOperation<dim, number> *>(heat_operation.get());
+                    Assert(heat_cut_operation != nullptr, dealii::ExcInternalError());
+                    heat_cut_operation->init_time_advance();
+
+                    auto hits =
+                      laser_operation->compute_ray_hits(level_set_as_heaviside, level_set_dof_idx);
+                    timer.stop();
+
+                    number energy_local = 0;
+                    for (const auto &h : hits)
+                      energy_local += h.absorbed_ray.energy;
+
+
+
+                    std::ostringstream str;
+                    str << "ray tracing: " << dealii::Utilities::MPI::max(timer.wall_time(), comm)
+                        << " s"
+                        << " | hits: "
+                        << dealii::Utilities::MPI::sum(static_cast<unsigned long>(hits.size()),
+                                                       comm)
+                        << " | sum energy: " << dealii::Utilities::MPI::sum(energy_local, comm);
+                    Journal::print_line(scratch_data->get_pcout(1), str.str(), "laser");
+                    heat_cut_operation->register_ray_hits(std::move(hits));
+                  }
               }
 
             Journal::print_formatted_norm<number>(
@@ -278,7 +308,7 @@ namespace MeltPoolDG::Heat
               velocity_ptr,
               velocity_old_ptr);
 
-            if (laser_operation)
+            if (laser_operation and not param.laser.is_ray_based())
               heat_cut_operation->register_laser_intensity_function_and_direction(
                 laser_operation->get_intensity_profile(),
                 param.laser.template get_beam_direction<dim>());

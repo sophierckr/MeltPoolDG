@@ -10,6 +10,7 @@
 #include <deal.II/non_matching/mapping_info.h>
 #include <deal.II/non_matching/mesh_classifier.h>
 
+#include "meltpooldg/radiative_transport/ray_utils.hpp"
 #include <meltpooldg/core/boundary_conditions.hpp>
 #include <meltpooldg/core/material_data.hpp>
 #include <meltpooldg/core/periodic_boundary_conditions.hpp>
@@ -90,6 +91,10 @@ namespace MeltPoolDG::Heat
 
     std::unique_ptr<LevelSet::Tools::NearestPoint<dim, double>> nearest_point_search;
 
+    std::vector<RadiativeTransport::Intersection<dim, number>> ray_hits;
+    bool                                                       use_ray_hits = false;
+    VectorType                                                 ray_rhs;
+
     // bool indicating whether solution vectors are prepared for time advance
     bool ready_for_time_advance = false;
 
@@ -135,6 +140,13 @@ namespace MeltPoolDG::Heat
     register_lambdas_for_solution_transfer(
       const std::function<void()>                          &setup_dof_system_in,
       const AttachDoFHandlerAndVectorsType<dim, VectorType> attach_vectors_in = {});
+
+    void
+    register_ray_hits(std::vector<RadiativeTransport::Intersection<dim, number>> hits_in)
+    {
+      ray_hits     = std::move(hits_in);
+      use_ray_hits = true;
+    }
 
   private:
     void

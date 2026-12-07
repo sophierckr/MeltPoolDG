@@ -156,6 +156,14 @@ namespace MeltPoolDG::Heat
     void
     create_rhs(VectorType &residual, const VectorType &temperature_old) const final;
 
+    std::vector<number>
+    get_laser_component_weights() const
+    {
+      if (heat_data.cut.two_phase)
+        return {kappa_g, kappa_l};
+      return {1.0};
+    }
+
   private:
     dealii::VectorizedArray<number>
     compute_qVapor(const dealii::VectorizedArray<number> &T) const;

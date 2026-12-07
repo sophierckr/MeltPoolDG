@@ -43,5 +43,6 @@ namespace MeltPoolDG::RadiativeTransport
                           const dealii::AffineConstraints<number>            &constraints,
                           dealii::LinearAlgebra::distributed::Vector<number> &rhs,
                           const bool                                          zero_out = false,
-                          const dealii::MappingQGeneric<dim>                 &mapping  = 1);
+                          const dealii::Mapping<dim>                         &mapping  = 1,
+                          const std::vector<number> &component_weights                 = {1});
 } // namespace MeltPoolDG::RadiativeTransport

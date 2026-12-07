@@ -31,29 +31,6 @@ namespace MeltPoolDG::RadiativeTransport
   using namespace dealii;
   namespace
   {
-    // Interval of t for which x + t * direction lies in the box (slab test).
-    template <int dim, typename number>
-    std::pair<number, number>
-    ray_box_interval(const BoundingBox<dim> &box, // axis-aligned hexahedral or quadrilateral cell
-                     const Point<dim>       &x,   // ray origin
-                     const Tensor<1, dim, number> &direction // ray direction
-    )
-    {
-      number t_entry = -std::numeric_limits<number>::max();
-      number t_exit  = std::numeric_limits<number>::max();
-      for (unsigned int d = 0; d < dim; ++d)
-        if (direction[d] != 0)
-          {
-            const number t1 = (box.lower_bound(d) - x[d]) / direction[d];
-            const number t2 = (box.upper_bound(d) - x[d]) / direction[d];
-            t_entry         = std::max(t_entry, std::min(t1, t2));
-            t_exit          = std::min(t_exit, std::max(t1, t2));
-          }
-      return {t_entry, t_exit};
-    }
-
-
-
     // Level set value at p, using FEPointEvaluation.
     template <int dim, typename number>
     number

@@ -154,6 +154,12 @@ namespace MeltPoolDG::RadiativeTransport
     void
     write_surface(const std::string &basename) const;
 
+    dealii::BoundingBox<dim>
+    get_domain_bounding_box() const
+    {
+      return dealii::BoundingBox<dim>(std::make_pair(domain_min, domain_max));
+    }
+
     /**
      * @brief Return the number of interface primitives stored on this MPI rank.
      *

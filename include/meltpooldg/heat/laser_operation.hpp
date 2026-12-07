@@ -8,6 +8,7 @@
 #include <deal.II/lac/la_parallel_block_vector.h>
 #include <deal.II/lac/la_parallel_vector.h>
 
+#include "meltpooldg/radiative_transport/ray_tracing.hpp"
 #include <meltpooldg/core/finite_element_data.hpp>
 #include <meltpooldg/core/scratch_data.hpp>
 #include <meltpooldg/heat/laser_data.hpp>
@@ -64,6 +65,16 @@ namespace MeltPoolDG::Heat
     unsigned int rte_hanging_nodes_dof_idx;
     unsigned int rte_quad_idx;
 
+    // Ray tracing
+#ifdef MELTPOOLDG_WITH_RAY_TRACING
+    struct NoRayTracer
+    {};
+    // Ray tracing doesn´t work in 1D.
+    using RayTracerType =
+      std::conditional_t<(dim > 1), RadiativeTransport::RayTracing<dim, number>, NoRayTracer>;
+    mutable std::unique_ptr<RayTracerType> ray_tracer;
+#endif
+
   public:
     LaserOperation(
       ScratchData<dim, dim, number>                            &scratch_data_in,
@@ -118,6 +129,10 @@ namespace MeltPoolDG::Heat
                         const bool             zero_out       = false,
                         const BlockVectorType *normal_vector  = nullptr,
                         const unsigned int     normal_dof_idx = 0) const;
+
+
+    std::vector<RadiativeTransport::Intersection<dim, number>>
+    compute_ray_hits(const VectorType &level_set_as_heaviside, const unsigned int ls_dof_idx) const;
 
     /**
      * Reset the time.

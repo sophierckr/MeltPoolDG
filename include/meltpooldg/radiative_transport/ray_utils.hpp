@@ -1,13 +1,17 @@
 #pragma once
 
+#include <deal.II/base/bounding_box.h>
 #include <deal.II/base/exceptions.h>
 #include <deal.II/base/function.h>
+#include <deal.II/base/mpi.h>
 #include <deal.II/base/parameter_handler.h>
 #include <deal.II/base/point.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/tensor.h>
 
 #include <deal.II/numerics/data_component_interpretation.h>
+
+#include "meltpooldg/radiative_transport/ray_data.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -249,14 +253,14 @@ namespace MeltPoolDG::RadiativeTransport
    */
   template <int dim, typename number>
   std::vector<Ray<dim, number>>
-  make_laser_rays(const Point<dim>             &center,
-                  const Tensor<1, dim, number> &beam_direction,
-                  const Function<dim, number>  &intensity_profile,
-                  const number                  radius,
-                  const number                  spacing,
-                  const unsigned int            rank,
-                  const unsigned int            n_ranks,
-                  const bool                    rays_per_gauss_point = false)
+  make_ray_grid(const Point<dim>             &center,
+                const Tensor<1, dim, number> &beam_direction,
+                const Function<dim, number>  &intensity_profile,
+                const number                  radius,
+                const number                  spacing,
+                const unsigned int            rank,
+                const unsigned int            n_ranks,
+                const bool                    rays_per_gauss_point = false)
   {
     AssertThrow(radius > 0, ExcMessage("The radius must be positive."));
     AssertThrow(spacing > 0, ExcMessage("The ray spacing must be positive."));
@@ -342,43 +346,112 @@ namespace MeltPoolDG::RadiativeTransport
 
     return rays;
   }
+  /**
+   * @brief Parameter interval of the line x + t * direction inside an axis-aligned box (slab test).
+   *
+   * Components of @p direction that are exactly zero are skipped, i.e. the line is assumed to lie
+   * between the two planes of that slab.
+   *
+   * @return {t_entry, t_exit}. The line misses the box if t_entry > t_exit.
+   */
+  template <int dim, typename number>
+  std::pair<number, number>
+  ray_box_interval(const BoundingBox<dim> &box, // axis-aligned hexahedral or quadrilateral cell
+                   const Point<dim>       &x,   // ray origin
+                   const Tensor<1, dim, number> &direction // ray direction
+  )
+  {
+    number t_entry = -std::numeric_limits<number>::max();
+    number t_exit  = std::numeric_limits<number>::max();
+    for (unsigned int d = 0; d < dim; ++d)
+      if (direction[d] != 0)
+        {
+          const number t1 = (box.lower_bound(d) - x[d]) / direction[d];
+          const number t2 = (box.upper_bound(d) - x[d]) / direction[d];
+          t_entry         = std::max(t_entry, std::min(t1, t2));
+          t_exit          = std::min(t_exit, std::max(t1, t2));
+        }
+    return {t_entry, t_exit};
+  }
+
+  /**
+   * @brief Create the rays of a laser beam from the laser and ray parameters.
+   *
+   * Calls make_ray_grid(): the ray origins are centered at
+   * @p laser_position - RayData::ray_origin_offset * direction, i.e. moved against the beam
+   * direction, so that they can start in the gas phase. The sampled cross section has the half
+   * side length RayData::ray_radius_factor * @p laser_radius and the ray spacing
+   * RayData::ray_spacing. The rays are distributed over the ranks of @p mpi_communicator.
+   *
+   * @return Rays of this rank; the value of each ray is the power it carries [W] ([W/m] in 2D).
+   */
+  template <int dim, typename number>
+  std::vector<Ray<dim, number>>
+  make_laser_rays(const Point<dim>             &laser_position,
+                  const Tensor<1, dim, number> &beam_direction,
+                  const Function<dim, number>  &intensity_profile,
+                  const number                  laser_radius,
+                  const RayData<number>        &parameters,
+                  const BoundingBox<dim>       &domain,
+                  const MPI_Comm                mpi_communicator)
+  {
+    AssertThrow(beam_direction.norm() > 0, ExcMessage("The beam direction must be non-zero."));
+    const Tensor<1, dim, number> direction = beam_direction / beam_direction.norm();
+
+    const auto [t_entry, t_exit] = ray_box_interval(domain, laser_position, direction);
+
+    // start slightly inside the domain,
+    const number     tolerance = 1e-10 * domain.side_length(0);
+    const Point<dim> center    = laser_position + (t_entry + tolerance) * direction;
+
+    AssertThrow(t_entry <= t_exit && domain.point_inside(center),
+                ExcMessage("The beam axis does not intersect the domain."));
+
+    return make_ray_grid<dim, number>(center,
+                                      direction,
+                                      intensity_profile,
+                                      parameters.ray_radius_factor * laser_radius,
+                                      parameters.ray_spacing,
+                                      dealii::Utilities::MPI::this_mpi_process(mpi_communicator),
+                                      dealii::Utilities::MPI::n_mpi_processes(mpi_communicator));
+  }
 
   template std::vector<Ray<2, float>>
-  make_laser_rays<2, float>(const Point<2> &,
-                            const Tensor<1, 2, float> &,
-                            const Function<2, float> &,
-                            const float,
-                            const float,
-                            const unsigned int,
-                            const unsigned int,
-                            const bool);
+  make_ray_grid<2, float>(const Point<2> &,
+                          const Tensor<1, 2, float> &,
+                          const Function<2, float> &,
+                          const float,
+                          const float,
+                          const unsigned int,
+                          const unsigned int,
+                          const bool);
   template std::vector<Ray<2, double>>
-  make_laser_rays<2, double>(const Point<2> &,
-                             const Tensor<1, 2, double> &,
-                             const Function<2, double> &,
-                             const double,
-                             const double,
-                             const unsigned int,
-                             const unsigned int,
-                             const bool);
+  make_ray_grid<2, double>(const Point<2> &,
+                           const Tensor<1, 2, double> &,
+                           const Function<2, double> &,
+                           const double,
+                           const double,
+                           const unsigned int,
+                           const unsigned int,
+                           const bool);
   template std::vector<Ray<3, float>>
-  make_laser_rays<3, float>(const Point<3> &,
-                            const Tensor<1, 3, float> &,
-                            const Function<3, float> &,
-                            const float,
-                            const float,
-                            const unsigned int,
-                            const unsigned int,
-                            const bool);
+  make_ray_grid<3, float>(const Point<3> &,
+                          const Tensor<1, 3, float> &,
+                          const Function<3, float> &,
+                          const float,
+                          const float,
+                          const unsigned int,
+                          const unsigned int,
+                          const bool);
   template std::vector<Ray<3, double>>
-  make_laser_rays<3, double>(const Point<3> &,
-                             const Tensor<1, 3, double> &,
-                             const Function<3, double> &,
-                             const double,
-                             const double,
-                             const unsigned int,
-                             const unsigned int,
-                             const bool);
+  make_ray_grid<3, double>(const Point<3> &,
+                           const Tensor<1, 3, double> &,
+                           const Function<3, double> &,
+                           const double,
+                           const double,
+                           const unsigned int,
+                           const unsigned int,
+                           const bool);
 
 
 } // namespace MeltPoolDG::RadiativeTransport

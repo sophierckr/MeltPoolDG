@@ -87,6 +87,7 @@ namespace MeltPoolDG::Heat
       prm.leave_subsection();
 
       delta_approximation_phase_weighted.add_parameters(prm);
+      ray_data.add_parameters(prm);
     }
     prm.leave_subsection();
   }
@@ -221,6 +222,8 @@ namespace MeltPoolDG::Heat
     if (intensity_profile == LaserIntensityProfileType::Gusarov)
       AssertThrow(model == LaserModelType::volumetric,
                   ExcMessage("For the Gusarov laser profile, the laser model must be volumetric!"));
+    if (is_ray_based())
+      ray_data.check_input_parameters();
   }
 
   template <typename number>
@@ -247,6 +250,13 @@ namespace MeltPoolDG::Heat
   {
     const auto temp = UtilityFunctions::to_point<dim>(scan_direction.begin(), scan_direction.end());
     return temp / temp.norm();
+  }
+
+  template <typename number>
+  bool
+  LaserData<number>::is_ray_based() const
+  {
+    return model == LaserModelType::ray_traced || model == LaserModelType::ray_marched;
   }
 
   template struct LaserData<double>;

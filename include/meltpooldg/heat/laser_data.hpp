@@ -7,6 +7,7 @@
 
 #include <meltpooldg/core/material_data.hpp>
 #include <meltpooldg/level_set/delta_approximation_phase_weighted_data.hpp>
+#include <meltpooldg/radiative_transport/ray_data.hpp>
 #include <meltpooldg/utilities/enum.hpp>
 
 #include <limits>
@@ -31,7 +32,11 @@ namespace MeltPoolDG::Heat
     // faces that represent the interface
     interface_projection_sharp_conforming,
     // use radiative transport equation, see MeltPoolDG::RadiativeTransportOperation
-    RTE)
+    RTE,
+    // use ray tracing (needs ArborX 2.1)
+    ray_traced,
+    // use ray marching
+    ray_marched)
 
   BETTER_ENUM(LaserIntensityProfileType,
               char,
@@ -57,7 +62,8 @@ namespace MeltPoolDG::Heat
     number absorptivity_liquid = 1.0;
     number absorptivity_gas    = 1.0;
 
-    number scan_speed = 0.0;
+    number                              scan_speed = 0.0;
+    RadiativeTransport::RayData<number> ray_data;
 
     template <int dim>
     dealii::Point<dim, number>
@@ -109,6 +115,9 @@ namespace MeltPoolDG::Heat
 
     void
     check_input_parameters() const;
+
+    bool
+    is_ray_based() const;
 
   private:
     std::vector<number> starting_position;  // default value will be set in post()

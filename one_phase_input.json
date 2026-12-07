@@ -1,0 +1,92 @@
+{
+  "base": {
+    "case name": "fixed_melt_pool",
+    "dimension": "2",
+    "do print parameters": "false",
+    "global refinements": "9",
+    "verbosity level": "1",
+    "fe": {
+      "degree": "1"
+    }
+  },
+  "time stepping": {
+    "time step size": 1e-07,
+    "end time": 1e-05
+  },
+  "heat": {
+    "operator type": "cut",
+    "cut": {
+      "two phase": "false",
+      "stabilization": {
+        "nitsche parameter": "500.0",
+        "ghost-penalty": {
+          "gamma A degree 1": 1.5,
+          "gamma M degree 1": 0.75
+        }
+      }
+    },
+    "linear solver": {
+      "preconditioner type": "Diagonal",
+      "rel tolerance": "1e-12"
+    },
+    "nlsolve": {
+      "residual tolerance": "1e-12"
+    }
+  },
+  "laser": {
+    "model": "ray_traced",
+    "intensity profile": "Gauss",
+    "power": "87.5",
+    "radius": "70e-6",
+    "ray": {
+      "ray spacing": 1e-07,
+      "ray radius factor": 2.0,
+      "contour value": 0.5,
+      "optics": {
+        "refractive index incident": 1.0,
+        "refractive index material": 1.0,
+        "max reflections": 1,
+        "energy threshold": 1e-10
+      }
+    }
+  },
+  "material": {
+    "material template": "Ti64",
+    "gas": {
+      "density": "4.087",
+      "specific heat capacity": "11.3",
+      "thermal conductivity": "0.02863"
+    },
+    "liquid": {
+      "density": "4087.0",
+      "specific heat capacity": "1130.0",
+      "thermal conductivity": "28.63"
+    }
+  },
+  "evaporation": {
+    "evaporative mass flux model": "recoil_pressure",
+    "interface temperature evaluation type": "interface_value",
+    "evaporative cooling": {
+      "enable": "true",
+      "consider enthalpy transport vapor mass flux": "default",
+      "activation temperature": "2936.9829300348565",
+      "model": "sharp"
+    },
+    "recoil pressure": {
+      "enable": "true",
+      "type": "phenomenological",
+      "temperature constant": "50700.0",
+      "pressure coefficient": "0.54",
+      "ambient gas pressure": "1e5",
+      "interface distributed flux type": "interface_value",
+      "activation temperature": "2936.9829300348565"
+    }
+  },
+  "output": {
+    "write time step size": 1e-06,
+    "paraview": {
+      "enable": "true"
+    },
+    "directory": "output_sharp_one_phase_raytracing"
+  }
+}

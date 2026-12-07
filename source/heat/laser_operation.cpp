@@ -1,6 +1,8 @@
 #include <deal.II/base/exceptions.h>
 #include <deal.II/base/types.h>
 
+#include "meltpooldg/heat/laser_data.hpp"
+#include "meltpooldg/radiative_transport/ray_rhs_assembly.hpp"
 #include <meltpooldg/heat/laser_intensity_profiles.hpp>
 #include <meltpooldg/heat/laser_operation.hpp>
 #include <meltpooldg/utilities/fe_util.hpp>
@@ -143,6 +145,10 @@ namespace MeltPoolDG::Heat
                 rte_hanging_nodes_dof_idx,
                 rte_quad_idx,
                 hs_dof_idx_in);
+            break;
+          }
+          case LaserModelType::ray_traced: {
+            // ray tracer is build during first tracing right now
             break;
           }
         default:
@@ -377,9 +383,128 @@ namespace MeltPoolDG::Heat
             rte_operation->compute_heat_source(heat_source, heat_no_bc_dof_idx, zero_out);
             break;
           }
+          case LaserModelType::ray_traced: {
+#ifdef MELTPOOLDG_WITH_RAY_TRACING
+            if constexpr (dim == 1)
+              {
+                AssertThrow(false, ExcMessage("Ray tracing is not available in 1D."));
+              }
+            else
+              {
+                const auto &ls_dof_handler = scratch_data.get_dof_handler(ls_dof_idx);
+                const auto  comm           = scratch_data.get_mpi_comm(ls_dof_idx);
+                if (not ray_tracer)
+                  ray_tracer = std::make_unique<RadiativeTransport::RayTracing<dim, number>>(
+                    ls_dof_handler, level_set_as_heaviside, laser_data.ray_data, comm);
+                else
+                  ray_tracer->reinit(ls_dof_handler, level_set_as_heaviside);
+
+                const auto rays =
+                  RadiativeTransport::make_laser_rays(laser_position,
+                                                      laser_data.template get_beam_direction<dim>(),
+                                                      *intensity_profile,
+                                                      laser_data.radius,
+                                                      laser_data.ray_data,
+                                                      ray_tracer->get_domain_bounding_box(),
+                                                      comm);
+                RadiativeTransport::assemble_ray_energy_rhs(
+                  ray_tracer->trace(rays),
+                  scratch_data.get_dof_handler(heat_no_bc_dof_idx),
+                  scratch_data.get_constraint(heat_no_bc_dof_idx),
+                  heat_user_rhs,
+                  zero_out,
+                  scratch_data.get_mapping());
+              }
+#else
+            AssertThrow(false, ExcMessage("MeltPoolDG was built without ray tracing."));
+#endif
+            break;
+          }
           default: {
             AssertThrow(false, ExcMessage("Laser impact type not implemented here! Abort..."));
             break;
+          }
+      }
+  }
+  template <int dim, typename number>
+  std::vector<RadiativeTransport::Intersection<dim, number>>
+  LaserOperation<dim, number>::compute_ray_hits(const VectorType  &level_set_as_heaviside,
+                                                const unsigned int ls_dof_idx) const
+  {
+    switch (laser_data.model)
+      {
+          case LaserModelType::ray_traced: {
+#ifdef MELTPOOLDG_WITH_RAY_TRACING
+            if constexpr (dim == 1)
+              {
+                AssertThrow(false, ExcMessage("Ray tracing is not available in 1D."));
+              }
+            else
+              {
+                const auto &ls_dof_handler = scratch_data.get_dof_handler(ls_dof_idx);
+                const auto  comm           = scratch_data.get_mpi_comm(ls_dof_idx);
+
+                if (not ray_tracer)
+                  ray_tracer = std::make_unique<RadiativeTransport::RayTracing<dim, number>>(
+                    ls_dof_handler, level_set_as_heaviside, laser_data.ray_data, comm);
+                else
+                  ray_tracer->reinit(ls_dof_handler, level_set_as_heaviside);
+
+                const auto rays =
+                  RadiativeTransport::make_laser_rays(laser_position,
+                                                      laser_data.template get_beam_direction<dim>(),
+                                                      *intensity_profile,
+                                                      laser_data.radius,
+                                                      laser_data.ray_data,
+                                                      ray_tracer->get_domain_bounding_box(),
+                                                      comm);
+
+                // Diagnose
+                {
+                  // globales Minimum und Maximum eines verteilten Vektors (nur lokal besessene
+                  // Einträge)
+                  const auto global_min_max =
+                    [&comm](const VectorType &v) -> std::pair<number, number> {
+                    number lo = std::numeric_limits<number>::max();
+                    number hi = std::numeric_limits<number>::lowest();
+                    for (unsigned int i = 0; i < v.locally_owned_size(); ++i)
+                      {
+                        lo = std::min(lo, v.local_element(i));
+                        hi = std::max(hi, v.local_element(i));
+                      }
+                    return {dealii::Utilities::MPI::min(lo, comm),
+                            dealii::Utilities::MPI::max(hi, comm)};
+                  };
+
+                  const auto n_rays =
+                    dealii::Utilities::MPI::sum(static_cast<unsigned long>(rays.size()), comm);
+                  const auto bb             = ray_tracer->get_domain_bounding_box();
+                  const auto [h_min, h_max] = global_min_max(level_set_as_heaviside);
+
+                  std::ostringstream str;
+                  str << "rays: " << n_rays << " | bbox: " << bb.get_boundary_points().first
+                      << " / " << bb.get_boundary_points().second << " | H in [" << h_min << ", "
+                      << h_max << "]"
+                      << " | H size: " << level_set_as_heaviside.size();
+                  if (!rays.empty())
+                    str << " | ray[0] origin: " << rays[0].origin << " dir: " << rays[0].direction
+                        << " energy: " << rays[0].energy;
+                  Journal::print_line(scratch_data.get_pcout(1), str.str(), "laser");
+                }
+
+                return ray_tracer->trace(rays);
+              }
+#else
+            AssertThrow(false, ExcMessage("MeltPoolDG was built without ray tracing."));
+            return {};
+#endif
+          }
+          default: {
+            AssertThrow(
+              false,
+              ExcMessage(
+                "Only Ray Casters implemented here! Use compute_heat_source for projection. Abort..."));
+            return {};
           }
       }
   }

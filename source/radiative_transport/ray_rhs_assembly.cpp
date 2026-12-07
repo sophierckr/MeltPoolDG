@@ -24,10 +24,9 @@ namespace MeltPoolDG::RadiativeTransport
                           const AffineConstraints<number>              &constraints,
                           LinearAlgebra::distributed::Vector<number>   &rhs,
                           const bool                                    zero_out,
-                          const dealii::MappingQGeneric<dim>           &mapping)
+                          const dealii::Mapping<dim>                   &mapping,
+                          const std::vector<number>                    &component_weights)
   {
-    const auto &fe = dof_handler.get_fe();
-
     AssertDimension(rhs.size(), dof_handler.n_dofs());
 
     if (zero_out)
@@ -39,11 +38,8 @@ namespace MeltPoolDG::RadiativeTransport
     std::sort(order.begin(), order.end(), [&](const unsigned int a, const unsigned int b) {
       return hits[a].cell_index < hits[b].cell_index;
     });
-
-    const unsigned int dofs_per_cell = fe.n_dofs_per_cell();
-
-    Vector<number>                       cell_rhs(dofs_per_cell);
-    std::vector<types::global_dof_index> local_dof_indices(dofs_per_cell);
+    Vector<number>                       cell_rhs;
+    std::vector<types::global_dof_index> local_dof_indices;
 
     // Walk through the cells in ascending active_cell_index() and consume the sorted hits.
     std::size_t k = 0;
@@ -58,7 +54,11 @@ namespace MeltPoolDG::RadiativeTransport
 
         Assert(cell->is_locally_owned(), ExcMessage("Hit lies in a cell not owned by this rank."));
 
-        cell_rhs = number(0);
+        const auto        &fe            = cell->get_fe();
+        const unsigned int dofs_per_cell = fe.n_dofs_per_cell();
+        cell_rhs.reinit(dofs_per_cell);
+        local_dof_indices.resize(dofs_per_cell);
+
         for (; k < order.size() && hits[order[k]].cell_index == cell_index; ++k)
           {
             const auto      &hit = hits[order[k]];
@@ -66,7 +66,8 @@ namespace MeltPoolDG::RadiativeTransport
               mapping.transform_real_to_unit_cell(cell, hit.absorbed_ray.origin);
 
             for (unsigned int i = 0; i < dofs_per_cell; ++i)
-              cell_rhs[i] += hit.absorbed_ray.energy * static_cast<number>(fe.shape_value(i, xi));
+              cell_rhs[i] += component_weights[fe.system_to_component_index(i).first] *
+                             hit.absorbed_ray.energy * static_cast<number>(fe.shape_value(i, xi));
           }
 
         cell->get_dof_indices(local_dof_indices);
@@ -86,26 +87,30 @@ namespace MeltPoolDG::RadiativeTransport
                                     const AffineConstraints<float> &,
                                     LinearAlgebra::distributed::Vector<float> &,
                                     const bool,
-                                    const dealii::MappingQGeneric<2> &);
+                                    const dealii::Mapping<2> &,
+                                    const std::vector<float> &);
   template void
   assemble_ray_energy_rhs<2, double>(const std::vector<Intersection<2, double>> &,
                                      const DoFHandler<2> &,
                                      const AffineConstraints<double> &,
                                      LinearAlgebra::distributed::Vector<double> &,
                                      const bool,
-                                     const dealii::MappingQGeneric<2> &);
+                                     const dealii::Mapping<2> &,
+                                     const std::vector<double> &);
   template void
   assemble_ray_energy_rhs<3, float>(const std::vector<Intersection<3, float>> &,
                                     const DoFHandler<3> &,
                                     const AffineConstraints<float> &,
                                     LinearAlgebra::distributed::Vector<float> &,
                                     const bool,
-                                    const dealii::MappingQGeneric<3> &);
+                                    const dealii::Mapping<3> &,
+                                    const std::vector<float> &);
   template void
   assemble_ray_energy_rhs<3, double>(const std::vector<Intersection<3, double>> &,
                                      const DoFHandler<3> &,
                                      const AffineConstraints<double> &,
                                      LinearAlgebra::distributed::Vector<double> &,
                                      const bool,
-                                     const dealii::MappingQGeneric<3> &);
+                                     const dealii::Mapping<3> &,
+                                     const std::vector<double> &);
 } // namespace MeltPoolDG::RadiativeTransport
